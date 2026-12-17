@@ -380,11 +380,8 @@ class MainActivity : AppCompatActivity() {
                 val where = if (res.inPlace) "In-place (slot lama)" else "Append di akhir arsip"
                 showInfoDialog(
                     "Replace Berhasil",
-                    "File: ${entry.name}
-Metode: $where
-Offset baru: 0x${res.newOffsetBytes.toString(16).uppercase()}
-Ukuran baru: ${RpfEntryAdapter.formatBytes(res.uncompressedBytes)}
-Tersimpan di arsip: ${RpfEntryAdapter.formatBytes(res.storedBytes)}"
+                    "File: ${entry.name}\nMetode: $where\nOffset baru: 0x${res.newOffsetBytes.toString(16).uppercase()}\nUkuran baru: ${RpfEntryAdapter.formatBytes(res.uncompressedBytes)}\nTersimpan di arsip: ${RpfEntryAdapter.formatBytes(res.storedBytes)}"
+
                 )
             } catch (e: Exception) {
                 showInfoDialog("Gagal replace", e.message ?: e.toString())
