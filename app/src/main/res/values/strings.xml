@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">RPF7 Explorer</string>
+    <string name="open_rpf">Buka .RPF</string>
+    <string name="import_key">Import Key</string>
+    <string name="search_hint">Cari nama file atau folder...</string>
+    <string name="empty_state_title">Belum ada arsip terbuka</string>
+    <string name="empty_state_desc">Pilih file .rpf dari penyimpanan HP untuk melihat struktur folder, ekstrak, atau replace file di arsip OPEN.</string>
+    <string name="grant_storage">Izinkan Akses Penyimpanan</string>
+</resources>
