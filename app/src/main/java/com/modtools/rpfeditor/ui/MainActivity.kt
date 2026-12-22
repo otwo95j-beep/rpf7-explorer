@@ -666,31 +666,27 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun runVehicleReplace(zipUri: Uri) {
-        val frame = archiveStack.lastOrNull() ?: return
+        val frame = currentFrame ?: return
         val arch = frame.archive
         if (!arch.canWrite()) {
-            toast("Arsip target harus OPEN / NONE (Direct R/W).")
+            showInfoDialog("Tidak didukung", "Arsip target harus OPEN / NONE (Direct R/W).")
             return
         }
-        binding.progressBar.visibility = View.VISIBLE
+        setLoading(true, "Mengganti file mobil...")
         lifecycleScope.launch {
             try {
                 val report = withContext(Dispatchers.IO) {
-                    VehicleReplacer.replaceFromZip(this@MainActivity, arch, zipUri, frame.displayName)
+                    VehicleReplacer.replaceFromZip(this@MainActivity, arch, zipUri, arch.file.name)
                 }
-                if (report.replaced.isNotEmpty() && archiveStack.size > 1) {
+                if (report.replaced.isNotEmpty() && archiveFrames.size > 1) {
                     frame.isDirty = true
                 }
-                updateUiFromFrame()
-                showVehicleReplaceReport(report, archiveStack.size > 1)
+                renderCurrentFrame()
+                showVehicleReplaceReport(report, archiveFrames.size > 1)
             } catch (e: Exception) {
-                AlertDialog.Builder(this@MainActivity)
-                    .setTitle("Gagal Replace Mobil")
-                    .setMessage(e.message ?: "Error tidak dikenal")
-                    .setPositiveButton("OK", null)
-                    .show()
+                showInfoDialog("Gagal Replace Mobil", e.message ?: "Error tidak dikenal")
             } finally {
-                binding.progressBar.visibility = View.GONE
+                setLoading(false)
             }
         }
     }
@@ -718,7 +714,7 @@ class MainActivity : AppCompatActivity() {
         if (isNested && report.replaced.isNotEmpty()) {
             sb.appendLine("\nPENTING: Tekan 'Simpan ke Induk' di atas agar perubahan tersimpan ke arsip utama!")
         }
-        AlertDialog.Builder(this)
+        MaterialAlertDialogBuilder(this)
             .setTitle("Hasil Replace Mobil")
             .setMessage(sb.toString().trim())
             .setPositiveButton("OK", null)
@@ -836,7 +832,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun showInfoDialog(title: String, msg: String) {
-        AlertDialog.Builder(this)
+        MaterialAlertDialogBuilder(this)
             .setTitle(title)
             .setMessage(msg)
             .setPositiveButton("OK", null)
