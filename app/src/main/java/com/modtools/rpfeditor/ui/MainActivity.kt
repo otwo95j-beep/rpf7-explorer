@@ -119,6 +119,7 @@ class MainActivity : AppCompatActivity() {
         binding.btnDlcList.setOnClickListener { showDlcManagerDialog() }
         binding.btnSaveNested.setOnClickListener { saveNestedToParent() }
         binding.btnConvertX64.setOnClickListener { confirmConvertX64() }
+        binding.btnFixToc.setOnClickListener { performFixToc() }
 
         binding.etSearch.addTextChangedListener(object : TextWatcher {
             override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
@@ -328,6 +329,7 @@ class MainActivity : AppCompatActivity() {
 
         binding.btnDlcList.visibility = if (arch.findBinaryByName("dlclist.xml") != null) View.VISIBLE else View.GONE
         binding.btnConvertX64.visibility = if (arch.findDirectoriesByName("x64").isNotEmpty()) View.VISIBLE else View.GONE
+        binding.btnFixToc.visibility = if (arch.hasUnsortedDirectories()) View.VISIBLE else View.GONE
         binding.btnSaveNested.visibility = if (isNested && frame.isDirty) View.VISIBLE else View.GONE
 
         binding.tvBanner.visibility = when {
@@ -623,6 +625,28 @@ class MainActivity : AppCompatActivity() {
             }
             .setNegativeButton("Batal", null)
             .show()
+    }
+
+    private fun performFixToc() {
+        val frame = currentFrame ?: return
+        setLoading(true, "Mengurutkan TOC & meratakan header...")
+        lifecycleScope.launch {
+            try {
+                val count = withContext(Dispatchers.IO) {
+                    frame.archive.fixTocOrderAndAlignment()
+                }
+                if (archiveFrames.size > 1 && count > 0) frame.isDirty = true
+                renderCurrentFrame()
+                showInfoDialog(
+                    "TOC Diperbaiki",
+                    "Urutan abjad diperbaiki pada $count direktori dan namesLength diratakan ke kelipatan 16 byte.\nSekarang game GTA V bisa menemukan folder 'android/' lewat binary search!"
+                )
+            } catch (e: Exception) {
+                showInfoDialog("Gagal memperbaiki TOC", e.message ?: e.toString())
+            } finally {
+                setLoading(false)
+            }
+        }
     }
 
     private fun showDlcManagerDialog() {

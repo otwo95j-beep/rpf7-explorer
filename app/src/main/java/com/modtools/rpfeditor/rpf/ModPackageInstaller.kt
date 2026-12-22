@@ -78,6 +78,22 @@ object ModPackageInstaller {
                                     zis.copyTo(fos, bufferSize = 64 * 1024)
                                 }
                                 copiedDlc.add("android/dlcpacks/$dlcName/dlc.rpf")
+                                // Otomatis konversi x64 -> android + urutkan TOC + align 16-byte
+                                try {
+                                    Rpf7Archive(targetFile).use { dlcArch ->
+                                        if (dlcArch.canReadToc && dlcArch.canWrite()) {
+                                            if (dlcArch.findDirectoriesByName("x64").isNotEmpty()) {
+                                                val convLog = convertX64ToAndroid(dlcArch)
+                                                notes.add("Auto-convert $dlcName: ${convLog.joinToString("; ")}")
+                                            } else if (dlcArch.hasUnsortedDirectories()) {
+                                                val fixed = dlcArch.fixTocOrderAndAlignment()
+                                                notes.add("Auto-sort TOC $dlcName: $fixed direktori dirapikan.")
+                                            }
+                                        }
+                                    }
+                                } catch (e: Exception) {
+                                    notes.add("Auto-convert $dlcName dilewati: ${e.message}")
+                                }
                             } else {
                                 notes.add("Folder dlcpacks belum bisa ditulis langsung; salin manual dlc.rpf ke dlcpacks/$dlcName/.")
                             }

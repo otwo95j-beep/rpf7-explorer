@@ -232,8 +232,106 @@ class Rpf7Archive(
     }
 
     /**
-     * Mengubah nama entri (folder atau file) di dalam names table tanpa menulis ulang data 2GB+.
-     * Mengecek sisa ruang kosong sebelum offset file pertama agar arsip tetap aman dan tidak korup.
+     * Mengecek apakah ada direktori yang anak-anaknya belum urut abjad (syarat binary search RAGE engine GTA V).
+     */
+    fun hasUnsortedDirectories(): Boolean {
+        for (e in entries) {
+            if (e is RpfEntry.Directory && e.entriesCount > 1) {
+                val start = e.entriesIndex
+                val end = (start + e.entriesCount).coerceAtMost(entries.size)
+                for (i in start until end - 1) {
+                    if (entries[i].name.lowercase() > entries[i + 1].name.lowercase()) {
+                        return true
+                    }
+                }
+            }
+        }
+        return false
+    }
+
+    /**
+     * Mengurutkan ulang semua slice direktori secara alfabetis (case-insensitive) +
+     * meratakan panjang namesTable ke kelipatan 16 byte agar fiPackfile GTA V (binary search)
+     * dapat menemukan folder yang baru diubah namanya (mis. 'x64' -> 'android').
+     */
+    fun fixTocOrderAndAlignment(): Int {
+        if (!canWrite()) {
+            throw IllegalStateException("Perbaikan TOC hanya mendukung arsip OPEN / NONE.")
+        }
+
+        val tocBase = HEADER_SIZE + header.entriesCount.toLong() * ENTRY_SIZE
+        val minDataOffset = entries.mapNotNull { e ->
+            when (e) {
+                is RpfEntry.BinaryFile -> if (e.storedSize > 0) e.byteOffset else null
+                is RpfEntry.ResourceFile -> e.byteOffset
+                is RpfEntry.Directory -> null
+            }
+        }.minOrNull() ?: raf.length()
+
+        // Kumpulkan semua 16-byte raw entry buffer dari file
+        val rawToc = ByteArray(header.entriesCount * ENTRY_SIZE)
+        raf.seek(HEADER_SIZE)
+        raf.readFully(rawToc)
+
+        var sortedDirs = 0
+        for (dir in entries.toList()) {
+            if (dir is RpfEntry.Directory && dir.entriesCount > 1) {
+                val start = dir.entriesIndex
+                val end = (start + dir.entriesCount).coerceAtMost(entries.size)
+                val slice = entries.subList(start, end)
+                val isSorted = (0 until slice.size - 1).all { idx ->
+                    slice[idx].name.lowercase() <= slice[idx + 1].name.lowercase()
+                }
+                if (!isSorted) {
+                    // Pasangkan index asal dengan raw 16-byte + entry
+                    val pairs = (start until end).map { idx ->
+                        val off = idx * ENTRY_SIZE
+                        Triple(idx, entries[idx], rawToc.copyOfRange(off, off + ENTRY_SIZE))
+                    }.sortedBy { it.second.name.lowercase() }
+
+                    pairs.forEachIndexed { offsetIdx, (_, entryObj, rawBytes) ->
+                        val dstIdx = start + offsetIdx
+                        System.arraycopy(rawBytes, 0, rawToc, dstIdx * ENTRY_SIZE, ENTRY_SIZE)
+                        entries[dstIdx] = when (entryObj) {
+                            is RpfEntry.Directory -> entryObj.copy(index = dstIdx)
+                            is RpfEntry.BinaryFile -> entryObj.copy(index = dstIdx)
+                            is RpfEntry.ResourceFile -> entryObj.copy(index = dstIdx)
+                        }
+                    }
+                    sortedDirs++
+                }
+            }
+        }
+
+        val alignedNamesLen = alignUp(namesTable.size.toLong(), 16L).toInt()
+        val padNeeded = alignedNamesLen - namesTable.size
+        val canPad = (tocBase + alignedNamesLen.toLong()) <= minDataOffset
+
+        val writeRaf = RandomAccessFile(file, "rw")
+        try {
+            if (sortedDirs > 0) {
+                writeRaf.seek(HEADER_SIZE)
+                writeRaf.write(rawToc)
+            }
+            if (padNeeded > 0 && canPad) {
+                writeRaf.seek(tocBase + namesTable.size.toLong())
+                writeRaf.write(ByteArray(padNeeded))
+                val lenBuf = ByteArray(4)
+                writeUInt32LE(lenBuf, 0, alignedNamesLen)
+                writeRaf.seek(8L)
+                writeRaf.write(lenBuf)
+                namesTable = namesTable + ByteArray(padNeeded)
+                header = header.copy(namesLength = alignedNamesLen)
+            }
+            return sortedDirs
+        } finally {
+            writeRaf.close()
+        }
+    }
+
+    /**
+     * Mengubah nama entri (folder atau file) di dalam names table tanpa menulis ulang data 2GB+,
+     * lalu otomatis mengurutkan ulang TOC & meratakan namesLength ke kelipatan 16 byte.
      */
     fun renameEntry(entry: RpfEntry, newName: String): Boolean {
         if (!canWrite()) {
@@ -247,7 +345,6 @@ class Rpf7Archive(
         val nameBytes = cleanName.toByteArray(Charsets.UTF_8) + byteArrayOf(0)
         val tocBase = HEADER_SIZE + header.entriesCount.toLong() * ENTRY_SIZE
 
-        // Cari offset byte data terkecil dari semua file non-folder
         val minDataOffset = entries.mapNotNull { e ->
             when (e) {
                 is RpfEntry.BinaryFile -> if (e.storedSize > 0) e.byteOffset else null
@@ -257,25 +354,29 @@ class Rpf7Archive(
         }.minOrNull() ?: raf.length()
 
         val newNameOffset = namesTable.size
-        val newNamesEnd = tocBase + newNameOffset.toLong() + nameBytes.size.toLong()
+        val rawNewNamesLen = newNameOffset + nameBytes.size
+        val alignedNewNamesLen = alignUp(rawNewNamesLen.toLong(), 16L).toInt()
+        val newNamesEnd = tocBase + alignedNewNamesLen.toLong()
         if (newNamesEnd > minDataOffset) {
             throw IllegalStateException(
                 "Ruang header tidak cukup untuk menambah nama '$cleanName' " +
-                "(butuh ${newNamesEnd - tocBase} B, tersedia ${minDataOffset - tocBase} B)."
+                "(butuh $alignedNewNamesLen B, tersedia ${minDataOffset - tocBase} B)."
             )
         }
         if (entry !is RpfEntry.Directory && newNameOffset > 0xFFFF) {
             throw IllegalStateException("Offset nama file melebihi batas 16-bit RPF7.")
         }
 
-        val newNamesTable = namesTable + nameBytes
+        val padBytes = ByteArray(alignedNewNamesLen - rawNewNamesLen)
+        val newNamesTable = namesTable + nameBytes + padBytes
         val writeRaf = RandomAccessFile(file, "rw")
         try {
-            // 1. Tulis names table baru (hanya menambah string baru di ujung)
+            // 1. Tulis string baru + 16-byte padding di ujung names table
             writeRaf.seek(tocBase + newNameOffset.toLong())
             writeRaf.write(nameBytes)
+            if (padBytes.isNotEmpty()) writeRaf.write(padBytes)
 
-            // 2. Update header.namesLength (offset 0x08, 4 byte LE)
+            // 2. Update header.namesLength (offset 0x08, kelipatan 16 byte)
             val lenBuf = ByteArray(4)
             writeUInt32LE(lenBuf, 0, newNamesTable.size)
             writeRaf.seek(8L)
@@ -304,10 +405,13 @@ class Rpf7Archive(
                 is RpfEntry.BinaryFile -> entry.copy(name = cleanName, nameOffset = newNameOffset)
                 is RpfEntry.ResourceFile -> entry.copy(name = cleanName, nameOffset = newNameOffset)
             }
-            return true
         } finally {
             writeRaf.close()
         }
+
+        // 5. WAJIB: Urutkan ulang direktori agar binary search GTA V menemukan 'android'!
+        fixTocOrderAndAlignment()
+        return true
     }
 
     fun getTotalEntries(): Int = entries.size
