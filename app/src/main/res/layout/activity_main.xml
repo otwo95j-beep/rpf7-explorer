@@ -60,7 +60,7 @@
                         android:layout_height="wrap_content"
                         android:ellipsize="start"
                         android:singleLine="true"
-                        android:text="RPF7 Archive Browser &amp; Mod Installer v1.5.2"
+                        android:text="RPF7 Archive Browser &amp; Mod Installer v1.5.3"
                         android:textColor="@color/text_secondary"
                         android:textSize="12sp" />
                 </LinearLayout>

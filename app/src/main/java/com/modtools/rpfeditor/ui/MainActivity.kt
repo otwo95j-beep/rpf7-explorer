@@ -275,9 +275,7 @@ class MainActivity : AppCompatActivity() {
         lifecycleScope.launch {
             try {
                 val res = withContext(Dispatchers.IO) {
-                    FileInputStream(child.archive.file).use { fis ->
-                        parent.archive.replaceBinaryFile(parentEntry, fis, compress = false)
-                    }
+                    parent.archive.replaceBinaryFromFileStreaming(parentEntry, child.archive.file)
                 }
                 child.isDirty = false
                 if (archiveFrames.size > 2) {

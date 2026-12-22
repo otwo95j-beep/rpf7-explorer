@@ -508,6 +508,113 @@ class Rpf7Archive(
      * - Jika muat di slot 512-byte lama: ditulis in-place.
      * - Jika lebih besar: di-append di akhir arsip (aligned 512-byte) lalu TOC diperbarui.
      */
+
+    /**
+     * Streaming RAW write untuk file biner / nested .RPF berukuran besar (>16 MB, mis. vehicles.rpf 688 MB).
+     * Menulis per blok 64 KB langsung ke arsip induk tanpa memuat seluruh file ke RAM.
+     * Pada RPF7, saat compressedSize == 0 (RAW), uncompressedSize mendukung 32-bit penuh (hingga 4 GB).
+     */
+    fun replaceBinaryFromFileStreaming(
+        entry: RpfEntry.BinaryFile,
+        sourceFile: File
+    ): ReplaceResult {
+        if (!canWrite()) {
+            throw IllegalStateException("Replace langsung saat ini hanya mendukung arsip OPEN / NONE.")
+        }
+        val fileLen = sourceFile.length()
+        if (fileLen <= 0L) {
+            throw IllegalArgumentException("File sumber kosong.")
+        }
+        if (fileLen > 0xFFFFFFFFL) {
+            throw IllegalArgumentException("Ukuran file melebihi batas 4 GB RPF7.")
+        }
+
+        val oldSlotEnd = alignUp(entry.byteOffset + entry.storedSize, BLOCK_SIZE)
+        val oldSlotCapacity = oldSlotEnd - entry.byteOffset
+        val minDataOffset = HEADER_SIZE + header.entriesCount.toLong() * ENTRY_SIZE + header.namesLength.toLong()
+
+        val writeRaf = RandomAccessFile(file, "rw")
+        try {
+            val newOffsetBlocks: Int
+            val usedInPlace: Boolean
+            val targetOffset: Long
+
+            if (fileLen <= oldSlotCapacity && entry.byteOffset >= minDataOffset) {
+                targetOffset = entry.byteOffset
+                newOffsetBlocks = entry.offsetBlocks
+                usedInPlace = true
+            } else {
+                val alignedEnd = alignUp(writeRaf.length(), BLOCK_SIZE)
+                if (alignedEnd > writeRaf.length()) {
+                    writeRaf.seek(writeRaf.length())
+                    writeRaf.write(ByteArray((alignedEnd - writeRaf.length()).toInt()))
+                }
+                val newBlocksLong = alignedEnd / BLOCK_SIZE
+                if (newBlocksLong > 0xFFFFFFL) {
+                    throw IllegalStateException("Arsip melebihi batas offset 24-bit RPF7 (8 GB).")
+                }
+                targetOffset = alignedEnd
+                newOffsetBlocks = newBlocksLong.toInt()
+                usedInPlace = false
+            }
+
+            writeRaf.seek(targetOffset)
+            val buf = ByteArray(64 * 1024)
+            var totalWritten = 0L
+            sourceFile.inputStream().use { fis ->
+                while (true) {
+                    val n = fis.read(buf)
+                    if (n <= 0) break
+                    writeRaf.write(buf, 0, n)
+                    totalWritten += n
+                }
+            }
+
+            // Pad sisa slot / block alignment
+            val padLen = if (usedInPlace) {
+                oldSlotCapacity - totalWritten
+            } else {
+                alignUp(totalWritten, BLOCK_SIZE) - totalWritten
+            }
+            var remainingPad = padLen
+            val zeroBuf = ByteArray(32 * 1024)
+            while (remainingPad > 0L) {
+                val chunk = minOf(remainingPad, zeroBuf.size.toLong()).toInt()
+                writeRaf.write(zeroBuf, 0, chunk)
+                remainingPad -= chunk
+            }
+
+            val entryPos = HEADER_SIZE + entry.index.toLong() * ENTRY_SIZE
+            val tocBuf = ByteArray(ENTRY_SIZE)
+            writeRaf.seek(entryPos)
+            writeRaf.readFully(tocBuf)
+
+            writeUInt24LE(tocBuf, 2, 0) // RAW / uncompressed
+            writeUInt24LE(tocBuf, 5, newOffsetBlocks)
+            writeUInt32LE(tocBuf, 8, totalWritten.toInt())
+            writeUInt32LE(tocBuf, 12, 0)
+
+            writeRaf.seek(entryPos)
+            writeRaf.write(tocBuf)
+
+            entries[entry.index] = entry.copy(
+                compressedSize = 0,
+                offsetBlocks = newOffsetBlocks,
+                uncompressedSize = totalWritten,
+                encryptionType = 0
+            )
+
+            return ReplaceResult(
+                inPlace = usedInPlace,
+                newOffsetBytes = newOffsetBlocks.toLong() * BLOCK_SIZE,
+                storedBytes = totalWritten,
+                uncompressedBytes = totalWritten
+            )
+        } finally {
+            writeRaf.close()
+        }
+    }
+
     fun replaceBinaryFile(
         entry: RpfEntry.BinaryFile,
         newDataStream: InputStream,
