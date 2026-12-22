@@ -341,11 +341,14 @@ class MainActivity : AppCompatActivity() {
         binding.scrollActions.visibility = if (arch.canWrite()) View.VISIBLE else View.GONE
         binding.fabOpenRpf.visibility = View.VISIBLE
 
-        binding.btnDlcList.visibility = if (arch.findBinaryByName("dlclist.xml") != null) View.VISIBLE else View.GONE
+        val hasDlc = arch.findBinaryByName("dlclist.xml") != null
+        val hasVisual = arch.findBinaryByName("visualsettings.dat") != null
+        binding.btnDlcList.visibility = if (hasDlc) View.VISIBLE else View.GONE
+        binding.btnVisualPreset.visibility = if (hasVisual) View.VISIBLE else View.GONE
+        binding.rowToolsSecondary.visibility = if (hasDlc || hasVisual) View.VISIBLE else View.GONE
+        binding.btnReplaceVehicle.visibility = View.VISIBLE
         binding.btnConvertX64.visibility = if (arch.findDirectoriesByName("x64").isNotEmpty()) View.VISIBLE else View.GONE
         binding.btnFixToc.visibility = if (arch.hasUnsortedDirectories()) View.VISIBLE else View.GONE
-        binding.btnVisualPreset.visibility = if (arch.findBinaryByName("visualsettings.dat") != null) View.VISIBLE else View.GONE
-        binding.btnReplaceVehicle.visibility = if (arch.hasVehicleResources()) View.VISIBLE else View.GONE
         binding.btnSaveNested.visibility = if (isNested && frame.isDirty) View.VISIBLE else View.GONE
 
         binding.tvBanner.visibility = when {
@@ -672,11 +675,11 @@ class MainActivity : AppCompatActivity() {
             showInfoDialog("Tidak didukung", "Arsip target harus OPEN / NONE (Direct R/W).")
             return
         }
-        setLoading(true, "Mengganti file mobil...")
+        setLoading(true, "Auto-detect .ZIP & arsip mobil...")
         lifecycleScope.launch {
             try {
                 val report = withContext(Dispatchers.IO) {
-                    VehicleReplacer.replaceFromZip(this@MainActivity, arch, zipUri, arch.file.name)
+                    VehicleReplacer.autoDetectAndReplaceFromZip(this@MainActivity, arch, zipUri, arch.file.name)
                 }
                 if (report.replaced.isNotEmpty() && archiveFrames.size > 1) {
                     frame.isDirty = true
@@ -693,6 +696,10 @@ class MainActivity : AppCompatActivity() {
 
     private fun showVehicleReplaceReport(report: VehicleReplaceReport, isNested: Boolean) {
         val sb = StringBuilder()
+        if (report.targetArchives.isNotEmpty()) {
+            sb.appendLine("Target terdeteksi: ${report.targetArchives.joinToString(", ")}")
+            sb.appendLine()
+        }
         if (report.replaced.isNotEmpty()) {
             sb.appendLine("Berhasil diganti (${report.replaced.size}):")
             report.replaced.forEach { sb.appendLine("• $it") }
@@ -710,6 +717,10 @@ class MainActivity : AppCompatActivity() {
             sb.appendLine("\nTidak ketemu di arsip ini (${report.unmatched.size}):")
             report.unmatched.take(10).forEach { sb.appendLine("• $it") }
             if (report.unmatched.size > 10) sb.appendLine("• ...dan ${report.unmatched.size - 10} lainnya")
+        }
+        if (report.notes.isNotEmpty()) {
+            sb.appendLine("\nCatatan:")
+            report.notes.forEach { sb.appendLine("• $it") }
         }
         if (isNested && report.replaced.isNotEmpty()) {
             sb.appendLine("\nPENTING: Tekan 'Simpan ke Induk' di atas agar perubahan tersimpan ke arsip utama!")
