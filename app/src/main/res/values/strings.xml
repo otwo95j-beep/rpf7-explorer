@@ -3,8 +3,11 @@
     <string name="app_name">RPF7 Explorer</string>
     <string name="open_rpf">Buka .RPF</string>
     <string name="import_key">Import Key</string>
+    <string name="install_mod">Install .ZIP / .OIV</string>
+    <string name="save_nested">Simpan ke Induk</string>
+    <string name="dlc_manager">dlclist.xml</string>
     <string name="search_hint">Cari nama file atau folder...</string>
     <string name="empty_state_title">Belum ada arsip terbuka</string>
-    <string name="empty_state_desc">Pilih file .rpf dari penyimpanan HP untuk melihat struktur folder, ekstrak, atau replace file di arsip OPEN.</string>
+    <string name="empty_state_desc">Pilih file .rpf dari penyimpanan HP untuk browse, ekstrak, replace file/RSC7, atau install mod grafik &amp; mobil langsung dari .zip/.oiv.</string>
     <string name="grant_storage">Izinkan Akses Penyimpanan</string>
 </resources>

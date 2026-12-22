@@ -3,7 +3,6 @@ package com.modtools.rpfeditor.rpf
 import java.io.ByteArrayOutputStream
 import java.io.Closeable
 import java.io.File
-import java.io.FileOutputStream
 import java.io.InputStream
 import java.io.OutputStream
 import java.io.RandomAccessFile
@@ -24,6 +23,8 @@ class Rpf7Archive(
         const val MAGIC_RPF7_LE = 0x52504637
         // Alternate byte-order tag (bytes: 52 50 46 37 = "RPF7")
         const val MAGIC_RPF7_ASCII = 0x37465052
+        // RSC7 header magic ("RSC7" little-endian)
+        const val MAGIC_RSC7 = 0x37435352
         const val DIR_IDENT = 0x7FFFFF00
         const val BLOCK_SIZE = 512L
         const val HEADER_SIZE = 16L
@@ -133,14 +134,12 @@ class Rpf7Archive(
     }
 
     private fun decryptAesEcb(data: ByteArray, key: ByteArray): ByteArray {
-        // RPF7 AES-256-ECB processes full 16-byte blocks in-place (tail bytes left untouched)
         val out = data.copyOf()
         val fullLen = (data.size / 16) * 16
         if (fullLen <= 0) return out
 
         val cipher = Cipher.getInstance("AES/ECB/NoPadding")
         cipher.init(Cipher.DECRYPT_MODE, SecretKeySpec(key, "AES"))
-        // Retail GTA V applies 16 rounds of AES-ECB decrypt
         var buf = out.copyOfRange(0, fullLen)
         repeat(16) {
             buf = cipher.doFinal(buf)
@@ -211,13 +210,34 @@ class Rpf7Archive(
             .sortedWith(compareBy<RpfEntry> { it !is RpfEntry.Directory }.thenBy { it.name.lowercase() })
     }
 
+    fun findEntriesByName(fileName: String): List<RpfEntry> {
+        val target = fileName.trim().lowercase()
+        return entries.filter { it !is RpfEntry.Directory && it.name.lowercase() == target }
+    }
+
+    fun findBinaryByName(fileName: String): RpfEntry.BinaryFile? {
+        val target = fileName.trim().lowercase()
+        return entries.firstOrNull {
+            it is RpfEntry.BinaryFile && it.name.lowercase() == target
+        } as? RpfEntry.BinaryFile
+    }
+
+    fun canWrite(): Boolean =
+        header.encryption == RpfEncryption.OPEN || header.encryption == RpfEncryption.NONE
+
     fun getTotalEntries(): Int = entries.size
+
+    fun readEntryBytes(entry: RpfEntry): ByteArray {
+        val baos = ByteArrayOutputStream()
+        extractEntry(entry, baos)
+        return baos.toByteArray()
+    }
 
     fun extractEntry(entry: RpfEntry, outStream: OutputStream) {
         when (entry) {
             is RpfEntry.Directory -> throw IllegalArgumentException("Folder tidak bisa diekstrak langsung.")
             is RpfEntry.BinaryFile -> {
-                if (entry.encryptionType != 0 && header.encryption != RpfEncryption.OPEN && header.encryption != RpfEncryption.NONE) {
+                if (entry.encryptionType != 0 && !canWrite()) {
                     throw IllegalStateException("File ini terenkripsi (encryptionType=${entry.encryptionType}).")
                 }
                 val startOffset = entry.byteOffset
@@ -263,7 +283,7 @@ class Rpf7Archive(
     }
 
     private fun decompressRawDeflate(input: ByteArray, outStream: OutputStream) {
-        val inflater = Inflater(true) // raw DEFLATE used by RPF7
+        val inflater = Inflater(true)
         try {
             inflater.setInput(input)
             val buffer = ByteArray(64 * 1024)
@@ -291,11 +311,23 @@ class Rpf7Archive(
         newDataStream: InputStream,
         compress: Boolean
     ): ReplaceResult {
-        if (header.encryption != RpfEncryption.OPEN && header.encryption != RpfEncryption.NONE) {
+        if (!canWrite()) {
             throw IllegalStateException("Replace langsung saat ini hanya mendukung arsip OPEN / NONE.")
         }
 
         val rawBytes = newDataStream.readBytes()
+        return replaceBinaryBytes(entry, rawBytes, compress)
+    }
+
+    fun replaceBinaryBytes(
+        entry: RpfEntry.BinaryFile,
+        rawBytes: ByteArray,
+        compress: Boolean
+    ): ReplaceResult {
+        if (!canWrite()) {
+            throw IllegalStateException("Replace langsung saat ini hanya mendukung arsip OPEN / NONE.")
+        }
+
         val uncompSize = rawBytes.size.toLong()
         val payloadBytes: ByteArray
         val compSizeField: Int
@@ -322,7 +354,7 @@ class Rpf7Archive(
         }
 
         if (payloadBytes.size > 0xFFFFFF) {
-            throw IllegalArgumentException("Ukuran payload terkompresi/mentah melebihi batas 16 MB untuk entri biner RPF7.")
+            throw IllegalArgumentException("Ukuran payload melebihi batas 16 MB untuk entri biner RPF7.")
         }
 
         val oldSlotEnd = alignUp(entry.byteOffset + entry.storedSize, BLOCK_SIZE)
@@ -332,14 +364,13 @@ class Rpf7Archive(
         try {
             val newOffsetBlocks: Int
             val usedInPlace: Boolean
+            val minDataOffset = HEADER_SIZE + header.entriesCount.toLong() * ENTRY_SIZE + header.namesLength.toLong()
 
-            if (payloadBytes.size.toLong() <= oldSlotCapacity && entry.byteOffset >= HEADER_SIZE + header.entriesCount * ENTRY_SIZE + header.namesLength) {
+            if (payloadBytes.size.toLong() <= oldSlotCapacity && entry.byteOffset >= minDataOffset) {
                 writeRaf.seek(entry.byteOffset)
                 writeRaf.write(payloadBytes)
                 val pad = (oldSlotCapacity - payloadBytes.size).toInt()
-                if (pad > 0) {
-                    writeRaf.write(ByteArray(pad))
-                }
+                if (pad > 0) writeRaf.write(ByteArray(pad))
                 newOffsetBlocks = entry.offsetBlocks
                 usedInPlace = true
             } else {
@@ -355,14 +386,11 @@ class Rpf7Archive(
                 writeRaf.seek(alignedEnd)
                 writeRaf.write(payloadBytes)
                 val endPad = (alignUp(payloadBytes.size.toLong(), BLOCK_SIZE) - payloadBytes.size).toInt()
-                if (endPad > 0) {
-                    writeRaf.write(ByteArray(endPad))
-                }
+                if (endPad > 0) writeRaf.write(ByteArray(endPad))
                 newOffsetBlocks = newBlocksLong.toInt()
                 usedInPlace = false
             }
 
-            // Update TOC entry in-place (16 bytes)
             val entryPos = HEADER_SIZE + entry.index.toLong() * ENTRY_SIZE
             val tocBuf = ByteArray(ENTRY_SIZE)
             writeRaf.seek(entryPos)
@@ -371,12 +399,11 @@ class Rpf7Archive(
             writeUInt24LE(tocBuf, 2, compSizeField)
             writeUInt24LE(tocBuf, 5, newOffsetBlocks)
             writeUInt32LE(tocBuf, 8, uncompSize.toInt())
-            writeUInt32LE(tocBuf, 12, 0) // unencrypted
+            writeUInt32LE(tocBuf, 12, 0)
 
             writeRaf.seek(entryPos)
             writeRaf.write(tocBuf)
 
-            // Update in-memory list
             entries[entry.index] = entry.copy(
                 compressedSize = compSizeField,
                 offsetBlocks = newOffsetBlocks,
@@ -389,6 +416,113 @@ class Rpf7Archive(
                 newOffsetBytes = newOffsetBlocks.toLong() * BLOCK_SIZE,
                 storedBytes = payloadBytes.size.toLong(),
                 uncompressedBytes = uncompSize
+            )
+        } finally {
+            writeRaf.close()
+        }
+    }
+
+    /**
+     * Mengganti file Resource RSC7 (.yft, .ytd, .ydr, .ydd, dll.) pada arsip OPEN / NONE.
+     * Otomatis membaca systemFlags & graphicsFlags jika file baru memiliki header RSC7 (16 byte).
+     */
+    fun replaceResourceFile(
+        entry: RpfEntry.ResourceFile,
+        newDataStream: InputStream
+    ): ReplaceResult {
+        if (!canWrite()) {
+            throw IllegalStateException("Replace RSC7 hanya mendukung arsip OPEN / NONE.")
+        }
+        val payloadBytes = newDataStream.readBytes()
+        return replaceResourceBytes(entry, payloadBytes)
+    }
+
+    fun replaceResourceBytes(
+        entry: RpfEntry.ResourceFile,
+        payloadBytes: ByteArray
+    ): ReplaceResult {
+        if (!canWrite()) {
+            throw IllegalStateException("Replace RSC7 hanya mendukung arsip OPEN / NONE.")
+        }
+        if (payloadBytes.isEmpty()) {
+            throw IllegalArgumentException("File pengganti kosong.")
+        }
+        if (payloadBytes.size > 0xFFFFFF) {
+            throw IllegalArgumentException("Ukuran resource melebihi 16 MB (extended RSC7 belum didukung).")
+        }
+
+        var newSysFlags = entry.systemFlags
+        var newGfxFlags = entry.graphicsFlags
+        if (payloadBytes.size >= 16) {
+            val magic = readUInt32LE(payloadBytes, 0)
+            if (magic == MAGIC_RSC7) {
+                newSysFlags = readUInt32LE(payloadBytes, 8)
+                newGfxFlags = readUInt32LE(payloadBytes, 12)
+            }
+        }
+
+        val oldSize = if (entry.isExtendedSize) 0L else entry.fileSize.toLong()
+        val oldSlotEnd = alignUp(entry.byteOffset + oldSize, BLOCK_SIZE)
+        val oldSlotCapacity = oldSlotEnd - entry.byteOffset
+
+        val writeRaf = RandomAccessFile(file, "rw")
+        try {
+            val newOffsetBlocksRaw: Int
+            val usedInPlace: Boolean
+            val minDataOffset = HEADER_SIZE + header.entriesCount.toLong() * ENTRY_SIZE + header.namesLength.toLong()
+
+            if (!entry.isExtendedSize && payloadBytes.size.toLong() <= oldSlotCapacity && entry.byteOffset >= minDataOffset) {
+                writeRaf.seek(entry.byteOffset)
+                writeRaf.write(payloadBytes)
+                val pad = (oldSlotCapacity - payloadBytes.size).toInt()
+                if (pad > 0) writeRaf.write(ByteArray(pad))
+                newOffsetBlocksRaw = entry.offsetBlocks
+                usedInPlace = true
+            } else {
+                val alignedEnd = alignUp(writeRaf.length(), BLOCK_SIZE)
+                if (alignedEnd > writeRaf.length()) {
+                    writeRaf.seek(writeRaf.length())
+                    writeRaf.write(ByteArray((alignedEnd - writeRaf.length()).toInt()))
+                }
+                val newBlocksLong = alignedEnd / BLOCK_SIZE
+                if (newBlocksLong > 0x7FFFFFL) {
+                    throw IllegalStateException("Arsip melebihi batas offset RSC7 (4 GB).")
+                }
+                writeRaf.seek(alignedEnd)
+                writeRaf.write(payloadBytes)
+                val endPad = (alignUp(payloadBytes.size.toLong(), BLOCK_SIZE) - payloadBytes.size).toInt()
+                if (endPad > 0) writeRaf.write(ByteArray(endPad))
+                // Keep bit 23 (0x800000) set for resource entries
+                newOffsetBlocksRaw = (newBlocksLong.toInt() and 0x7FFFFF) or 0x800000
+                usedInPlace = false
+            }
+
+            val entryPos = HEADER_SIZE + entry.index.toLong() * ENTRY_SIZE
+            val tocBuf = ByteArray(ENTRY_SIZE)
+            writeRaf.seek(entryPos)
+            writeRaf.readFully(tocBuf)
+
+            writeUInt24LE(tocBuf, 2, payloadBytes.size)
+            writeUInt24LE(tocBuf, 5, newOffsetBlocksRaw)
+            writeUInt32LE(tocBuf, 8, newSysFlags)
+            writeUInt32LE(tocBuf, 12, newGfxFlags)
+
+            writeRaf.seek(entryPos)
+            writeRaf.write(tocBuf)
+
+            val newOffsetBytes = (newOffsetBlocksRaw and 0x7FFFFF).toLong() * BLOCK_SIZE
+            entries[entry.index] = entry.copy(
+                fileSize = payloadBytes.size,
+                offsetBlocks = newOffsetBlocksRaw,
+                systemFlags = newSysFlags,
+                graphicsFlags = newGfxFlags
+            )
+
+            return ReplaceResult(
+                inPlace = usedInPlace,
+                newOffsetBytes = newOffsetBytes,
+                storedBytes = payloadBytes.size.toLong(),
+                uncompressedBytes = payloadBytes.size.toLong()
             )
         } finally {
             writeRaf.close()

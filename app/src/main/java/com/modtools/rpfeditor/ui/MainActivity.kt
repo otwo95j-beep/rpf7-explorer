@@ -10,6 +10,7 @@ import android.provider.Settings
 import android.text.Editable
 import android.text.TextWatcher
 import android.view.View
+import android.widget.EditText
 import android.widget.Toast
 import androidx.activity.OnBackPressedCallback
 import androidx.activity.result.contract.ActivityResultContracts
@@ -18,7 +19,9 @@ import androidx.appcompat.app.AppCompatActivity
 import androidx.lifecycle.lifecycleScope
 import androidx.recyclerview.widget.LinearLayoutManager
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
+import com.modtools.rpfeditor.R
 import com.modtools.rpfeditor.databinding.ActivityMainBinding
+import com.modtools.rpfeditor.rpf.ModPackageInstaller
 import com.modtools.rpfeditor.rpf.Rpf7Archive
 import com.modtools.rpfeditor.rpf.RpfEncryption
 import com.modtools.rpfeditor.rpf.RpfEntry
@@ -27,35 +30,50 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.io.FileInputStream
 import java.io.FileOutputStream
 
 class MainActivity : AppCompatActivity() {
 
+    private data class ArchiveFrame(
+        val archive: Rpf7Archive,
+        val displayName: String,
+        val isDirectFile: Boolean,
+        val dirStack: ArrayDeque<RpfEntry.Directory>,
+        val parentEntry: RpfEntry.BinaryFile? = null,
+        var isDirty: Boolean = false
+    )
+
     private lateinit var binding: ActivityMainBinding
     private lateinit var adapter: RpfEntryAdapter
 
-    private var archive: Rpf7Archive? = null
-    private val dirStack = ArrayDeque<RpfEntry.Directory>()
+    private val archiveFrames = ArrayDeque<ArchiveFrame>()
     private var currentItems: List<RpfEntry> = emptyList()
 
     private var pendingExtractEntry: RpfEntry? = null
-    private var pendingReplaceEntry: RpfEntry.BinaryFile? = null
+    private var pendingReplaceBinary: RpfEntry.BinaryFile? = null
+    private var pendingReplaceResource: RpfEntry.ResourceFile? = null
     private var pendingReplaceCompress: Boolean = false
+
+    private val currentFrame: ArchiveFrame? get() = archiveFrames.lastOrNull()
+    private val archive: Rpf7Archive? get() = currentFrame?.archive
 
     private val openRpfLauncher = registerForActivityResult(
         ActivityResultContracts.OpenDocument()
     ) { uri ->
-        if (uri != null) {
-            openArchiveFromUri(uri)
-        }
+        if (uri != null) openArchiveFromUri(uri)
     }
 
     private val importKeyLauncher = registerForActivityResult(
         ActivityResultContracts.OpenDocument()
     ) { uri ->
-        if (uri != null) {
-            importAesKeyFromUri(uri)
-        }
+        if (uri != null) importAesKeyFromUri(uri)
+    }
+
+    private val installModLauncher = registerForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) performInstallModZip(uri)
     }
 
     private val saveExtractLauncher = registerForActivityResult(
@@ -63,20 +81,24 @@ class MainActivity : AppCompatActivity() {
     ) { uri ->
         val entry = pendingExtractEntry ?: return@registerForActivityResult
         pendingExtractEntry = null
-        if (uri != null) {
-            performExtract(entry, uri)
-        }
+        if (uri != null) performExtract(entry, uri)
     }
 
-    private val pickReplaceLauncher = registerForActivityResult(
+    private val pickReplaceBinaryLauncher = registerForActivityResult(
         ActivityResultContracts.OpenDocument()
     ) { uri ->
-        val entry = pendingReplaceEntry ?: return@registerForActivityResult
+        val entry = pendingReplaceBinary ?: return@registerForActivityResult
         val compress = pendingReplaceCompress
-        pendingReplaceEntry = null
-        if (uri != null) {
-            performReplace(entry, uri, compress)
-        }
+        pendingReplaceBinary = null
+        if (uri != null) performReplaceBinary(entry, uri, compress)
+    }
+
+    private val pickReplaceResourceLauncher = registerForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        val entry = pendingReplaceResource ?: return@registerForActivityResult
+        pendingReplaceResource = null
+        if (uri != null) performReplaceResource(entry, uri)
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -88,11 +110,14 @@ class MainActivity : AppCompatActivity() {
         binding.rvEntries.layoutManager = LinearLayoutManager(this)
         binding.rvEntries.adapter = adapter
 
-        binding.btnOpenEmpty.setOnClickListener { launchOpenRpf() }
-        binding.fabOpenRpf.setOnClickListener { launchOpenRpf() }
+        binding.btnOpenEmpty.setOnClickListener { openRpfLauncher.launch(arrayOf("*/*")) }
+        binding.fabOpenRpf.setOnClickListener { openRpfLauncher.launch(arrayOf("*/*")) }
         binding.btnImportKey.setOnClickListener { importKeyLauncher.launch(arrayOf("*/*")) }
-        binding.btnBackDir.setOnClickListener { navigateUpDirectory() }
+        binding.btnBackDir.setOnClickListener { navigateUp() }
         binding.btnGrantStorage.setOnClickListener { requestAllFilesAccess() }
+        binding.btnInstallMod.setOnClickListener { installModLauncher.launch(arrayOf("*/*")) }
+        binding.btnDlcList.setOnClickListener { showDlcManagerDialog() }
+        binding.btnSaveNested.setOnClickListener { saveNestedToParent() }
 
         binding.etSearch.addTextChangedListener(object : TextWatcher {
             override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
@@ -104,8 +129,9 @@ class MainActivity : AppCompatActivity() {
 
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
-                if (dirStack.size > 1) {
-                    navigateUpDirectory()
+                val frame = currentFrame
+                if (frame != null && (frame.dirStack.size > 1 || archiveFrames.size > 1)) {
+                    navigateUp()
                 } else {
                     isEnabled = false
                     onBackPressedDispatcher.onBackPressed()
@@ -142,23 +168,15 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun launchOpenRpf() {
-        openRpfLauncher.launch(arrayOf("*/*"))
-    }
-
     private fun importAesKeyFromUri(uri: Uri) {
         lifecycleScope.launch {
             val ok = withContext(Dispatchers.IO) {
                 contentResolver.openInputStream(uri)?.use { input ->
-                    val bytes = input.readBytes()
-                    RpfKeyManager.saveAesKey(this@MainActivity, bytes)
+                    RpfKeyManager.saveAesKey(this@MainActivity, input.readBytes())
                 } ?: false
             }
-            if (ok) {
-                Toast.makeText(this@MainActivity, "AES Key (32 byte) berhasil disimpan.", Toast.LENGTH_SHORT).show()
-            } else {
-                Toast.makeText(this@MainActivity, "Key tidak valid! File harus tepat 32 byte.", Toast.LENGTH_LONG).show()
-            }
+            val msg = if (ok) "AES Key (32 byte) berhasil disimpan." else "Key tidak valid! File harus tepat 32 byte."
+            Toast.makeText(this@MainActivity, msg, Toast.LENGTH_LONG).show()
         }
     }
 
@@ -169,82 +187,169 @@ class MainActivity : AppCompatActivity() {
                 val resolvedFile = withContext(Dispatchers.IO) {
                     resolveDirectFile(uri) ?: copyUriToCache(uri)
                 }
-                val isDirectFile = resolvedFile.absolutePath.startsWith(Environment.getExternalStorageDirectory().absolutePath)
+                val isDirectFile = resolvedFile.absolutePath.startsWith(
+                    Environment.getExternalStorageDirectory().absolutePath
+                )
                 val key = RpfKeyManager.loadAesKey(this@MainActivity)
+                val newArchive = withContext(Dispatchers.IO) { Rpf7Archive(resolvedFile, key) }
 
-                val newArchive = withContext(Dispatchers.IO) {
-                    Rpf7Archive(resolvedFile, key)
-                }
-
-                archive?.close()
-                archive = newArchive
-                dirStack.clear()
-
-                binding.tvTitle.text = queryDisplayName(uri) ?: resolvedFile.name
-                binding.tvEncryptionBadge.visibility = View.VISIBLE
-                binding.tvEncryptionBadge.text = newArchive.header.encryption.label
-
-                val badgeColor = when (newArchive.header.encryption) {
-                    RpfEncryption.OPEN, RpfEncryption.NONE -> getColor(com.modtools.rpfeditor.R.color.accent_green)
-                    RpfEncryption.AES -> getColor(com.modtools.rpfeditor.R.color.accent_amber)
-                    else -> getColor(com.modtools.rpfeditor.R.color.accent_red)
-                }
-                binding.tvEncryptionBadge.setTextColor(badgeColor)
-
-                binding.tvArchiveStats.visibility = View.VISIBLE
-                val modeLabel = if (isDirectFile) "Direct R/W" else "Cache Copy"
-                binding.tvArchiveStats.text =
-                    "${newArchive.header.entriesCount} entri • ${RpfEntryAdapter.formatBytes(resolvedFile.length())} • $modeLabel"
-
-                if (!newArchive.canReadToc) {
-                    binding.layoutEmpty.visibility = View.GONE
-                    binding.rvEntries.visibility = View.GONE
-                    binding.tilSearch.visibility = View.GONE
-                    binding.tvBanner.visibility = View.VISIBLE
-                    binding.tvBanner.text = newArchive.statusMessage ?: "TOC tidak dapat dibaca."
-                    binding.tvSubtitle.text = "Enkripsi: ${newArchive.header.encryption.label}"
-                    return@launch
-                }
-
-                binding.layoutEmpty.visibility = View.GONE
-                binding.rvEntries.visibility = View.VISIBLE
-                binding.tilSearch.visibility = View.VISIBLE
-
-                if (!isDirectFile) {
-                    binding.tvBanner.visibility = View.VISIBLE
-                    binding.tvBanner.text = "Mode salinan cache: izinkan 'Akses Penyimpanan' agar replace file langsung mengedit file asli."
-                } else if (newArchive.header.encryption == RpfEncryption.AES) {
-                    binding.tvBanner.visibility = View.VISIBLE
-                    binding.tvBanner.text = "Mode baca AES dengan key pribadi. Fitur replace langsung dikhususkan untuk arsip OPEN/NONE."
-                } else {
-                    binding.tvBanner.visibility = View.GONE
-                }
-
-                val root = newArchive.getRootDirectory()
-                if (root != null) {
-                    dirStack.addLast(root)
-                    renderCurrentDirectory()
-                }
+                closeAllFrames()
+                val stack = ArrayDeque<RpfEntry.Directory>()
+                newArchive.getRootDirectory()?.let { stack.addLast(it) }
+                val displayName = queryDisplayName(uri) ?: resolvedFile.name
+                archiveFrames.addLast(
+                    ArchiveFrame(
+                        archive = newArchive,
+                        displayName = displayName,
+                        isDirectFile = isDirectFile,
+                        dirStack = stack
+                    )
+                )
+                renderCurrentFrame()
             } catch (e: Exception) {
-                MaterialAlertDialogBuilder(this@MainActivity)
-                    .setTitle("Gagal membuka .RPF")
-                    .setMessage(e.message ?: e.toString())
-                    .setPositiveButton("OK", null)
-                    .show()
+                showInfoDialog("Gagal membuka .RPF", e.message ?: e.toString())
             } finally {
                 setLoading(false)
             }
         }
     }
 
-    private fun renderCurrentDirectory() {
-        val arch = archive ?: return
-        val current = dirStack.lastOrNull() ?: return
-        currentItems = arch.getChildren(current)
+    private fun openNestedRpf(entry: RpfEntry.BinaryFile) {
+        val parent = archive ?: return
+        setLoading(true, "Membuka nested ${entry.name}...")
+        lifecycleScope.launch {
+            try {
+                val nestedFile = withContext(Dispatchers.IO) {
+                    val outFile = File(cacheDir, "nested_${System.currentTimeMillis()}_${entry.name}")
+                    FileOutputStream(outFile).use { fos ->
+                        parent.extractEntry(entry, fos)
+                    }
+                    outFile
+                }
+                val key = RpfKeyManager.loadAesKey(this@MainActivity)
+                val nestedArchive = withContext(Dispatchers.IO) { Rpf7Archive(nestedFile, key) }
+                val stack = ArrayDeque<RpfEntry.Directory>()
+                nestedArchive.getRootDirectory()?.let { stack.addLast(it) }
+                archiveFrames.addLast(
+                    ArchiveFrame(
+                        archive = nestedArchive,
+                        displayName = entry.name,
+                        isDirectFile = false,
+                        dirStack = stack,
+                        parentEntry = entry,
+                        isDirty = false
+                    )
+                )
+                renderCurrentFrame()
+            } catch (e: Exception) {
+                showInfoDialog("Gagal membuka nested .RPF", e.message ?: e.toString())
+            } finally {
+                setLoading(false)
+            }
+        }
+    }
+
+    private fun saveNestedToParent() {
+        if (archiveFrames.size < 2) return
+        val child = archiveFrames.last()
+        val parent = archiveFrames[archiveFrames.size - 2]
+        val parentEntry = child.parentEntry ?: return
+
+        setLoading(true, "Menyimpan ${child.displayName} ke ${parent.displayName}...")
+        lifecycleScope.launch {
+            try {
+                val res = withContext(Dispatchers.IO) {
+                    FileInputStream(child.archive.file).use { fis ->
+                        parent.archive.replaceBinaryFile(parentEntry, fis, compress = false)
+                    }
+                }
+                child.isDirty = false
+                if (archiveFrames.size > 2) {
+                    parent.isDirty = true
+                }
+                renderCurrentFrame()
+                val where = if (res.inPlace) "In-place" else "Append di akhir arsip"
+                showInfoDialog(
+                    "Nested Tersimpan",
+                    "${child.displayName} berhasil disimpan kembali ke ${parent.displayName}.\nMetode: $where\nUkuran: ${RpfEntryAdapter.formatBytes(res.uncompressedBytes)}"
+                )
+            } catch (e: Exception) {
+                showInfoDialog("Gagal menyimpan ke induk", e.message ?: e.toString())
+            } finally {
+                setLoading(false)
+            }
+        }
+    }
+
+    private fun renderCurrentFrame() {
+        val frame = currentFrame ?: return
+        val arch = frame.archive
+        val isNested = archiveFrames.size > 1
+
+        binding.tvTitle.text = if (isNested) "${frame.displayName} (Nested)" else frame.displayName
+        binding.tvEncryptionBadge.visibility = View.VISIBLE
+        binding.tvEncryptionBadge.text = arch.header.encryption.label
+
+        val badgeColor = when (arch.header.encryption) {
+            RpfEncryption.OPEN, RpfEncryption.NONE -> getColor(R.color.accent_green)
+            RpfEncryption.AES -> getColor(R.color.accent_amber)
+            else -> getColor(R.color.accent_red)
+        }
+        binding.tvEncryptionBadge.setTextColor(badgeColor)
+
+        val modeLabel = when {
+            isNested -> if (frame.isDirty) "Nested (Belum Disimpan)" else "Nested"
+            frame.isDirectFile -> "Direct R/W"
+            else -> "Cache Copy"
+        }
+        binding.tvArchiveStats.visibility = View.VISIBLE
+        binding.tvArchiveStats.text =
+            "${arch.header.entriesCount} entri • ${RpfEntryAdapter.formatBytes(arch.file.length())} • $modeLabel"
+
+        if (!arch.canReadToc) {
+            binding.layoutEmpty.visibility = View.GONE
+            binding.rvEntries.visibility = View.GONE
+            binding.tilSearch.visibility = View.GONE
+            binding.scrollActions.visibility = View.GONE
+            binding.fabOpenRpf.visibility = View.VISIBLE
+            binding.tvBanner.visibility = View.VISIBLE
+            binding.tvBanner.text = arch.statusMessage ?: "TOC tidak dapat dibaca."
+            binding.tvSubtitle.text = "Enkripsi: ${arch.header.encryption.label}"
+            binding.btnBackDir.visibility = if (isNested) View.VISIBLE else View.GONE
+            return
+        }
+
+        binding.layoutEmpty.visibility = View.GONE
+        binding.rvEntries.visibility = View.VISIBLE
+        binding.tilSearch.visibility = View.VISIBLE
+        binding.scrollActions.visibility = if (arch.canWrite()) View.VISIBLE else View.GONE
+        binding.fabOpenRpf.visibility = View.VISIBLE
+
+        binding.btnDlcList.visibility = if (arch.findBinaryByName("dlclist.xml") != null) View.VISIBLE else View.GONE
+        binding.btnSaveNested.visibility = if (isNested && frame.isDirty) View.VISIBLE else View.GONE
+
+        binding.tvBanner.visibility = when {
+            isNested && frame.isDirty -> {
+                binding.tvBanner.text = "Ada perubahan di nested .RPF. Ketuk 'Simpan ke Induk' sebelum kembali."
+                View.VISIBLE
+            }
+            !isNested && !frame.isDirectFile -> {
+                binding.tvBanner.text = "Mode salinan cache: izinkan 'Akses Penyimpanan' agar edit langsung mengubah file asli."
+                View.VISIBLE
+            }
+            arch.header.encryption == RpfEncryption.AES -> {
+                binding.tvBanner.text = "Mode baca AES dengan key pribadi. Edit langsung hanya untuk arsip OPEN/NONE."
+                View.VISIBLE
+            }
+            else -> View.GONE
+        }
+
+        val currentDir = frame.dirStack.lastOrNull() ?: return
+        currentItems = arch.getChildren(currentDir)
         adapter.submitList(currentItems)
         binding.etSearch.setText("")
-        binding.btnBackDir.visibility = if (dirStack.size > 1) View.VISIBLE else View.GONE
-        val path = dirStack.joinToString(" / ") { if (it.index == 0) "root" else it.name }
+        binding.btnBackDir.visibility = if (frame.dirStack.size > 1 || isNested) View.VISIBLE else View.GONE
+        val path = frame.dirStack.joinToString(" / ") { if (it.index == 0) "root" else it.name }
         binding.tvSubtitle.text = path
     }
 
@@ -258,18 +363,40 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun navigateUpDirectory() {
-        if (dirStack.size > 1) {
-            dirStack.removeLast()
-            renderCurrentDirectory()
+    private fun navigateUp() {
+        val frame = currentFrame ?: return
+        if (frame.dirStack.size > 1) {
+            frame.dirStack.removeLast()
+            renderCurrentFrame()
+        } else if (archiveFrames.size > 1) {
+            if (frame.isDirty) {
+                MaterialAlertDialogBuilder(this)
+                    .setTitle("Perubahan belum disimpan")
+                    .setMessage("Perubahan di ${frame.displayName} belum disimpan ke induk. Simpan sekarang?")
+                    .setPositiveButton("Simpan") { _, _ -> saveNestedToParent() }
+                    .setNegativeButton("Buang") { _, _ -> popNestedFrame() }
+                    .setNeutralButton("Batal", null)
+                    .show()
+            } else {
+                popNestedFrame()
+            }
         }
     }
 
+    private fun popNestedFrame() {
+        if (archiveFrames.size <= 1) return
+        val popped = archiveFrames.removeLast()
+        popped.archive.close()
+        popped.archive.file.delete()
+        renderCurrentFrame()
+    }
+
     private fun onEntryClicked(entry: RpfEntry) {
+        val frame = currentFrame ?: return
         when (entry) {
             is RpfEntry.Directory -> {
-                dirStack.addLast(entry)
-                renderCurrentDirectory()
+                frame.dirStack.addLast(entry)
+                renderCurrentFrame()
             }
             is RpfEntry.BinaryFile -> showBinaryEntryDialog(entry)
             is RpfEntry.ResourceFile -> showResourceEntryDialog(entry)
@@ -278,41 +405,38 @@ class MainActivity : AppCompatActivity() {
 
     private fun showBinaryEntryDialog(entry: RpfEntry.BinaryFile) {
         val arch = archive ?: return
-        val canReplace = arch.header.encryption == RpfEncryption.OPEN || arch.header.encryption == RpfEncryption.NONE
-        val options = if (canReplace) {
-            arrayOf("Info Detail", "Ekstrak File", "Replace (Uncompressed / RAW)", "Replace (ZLIB Deflate)")
-        } else {
-            arrayOf("Info Detail", "Ekstrak File")
+        val isNestedRpf = entry.name.lowercase().endsWith(".rpf")
+        val canReplace = arch.canWrite()
+
+        val optionsList = mutableListOf("Info Detail", "Ekstrak File")
+        if (isNestedRpf) optionsList.add("Buka Nested .RPF")
+        if (canReplace) {
+            optionsList.add("Replace (Uncompressed / RAW)")
+            optionsList.add("Replace (ZLIB Deflate)")
         }
 
         MaterialAlertDialogBuilder(this)
             .setTitle(entry.name)
-            .setItems(options) { _, which ->
-                when (which) {
-                    0 -> showInfoDialog(
+            .setItems(optionsList.toTypedArray()) { _, which ->
+                when (optionsList[which]) {
+                    "Info Detail" -> showInfoDialog(
                         entry.name,
-                        buildString {
-                            appendLine("Tipe: Binary File")
-                            appendLine("Index TOC: ${entry.index}")
-                            appendLine("Offset Byte: 0x${entry.byteOffset.toString(16).uppercase()} (${entry.byteOffset})")
-                            appendLine("Ukuran Terkompresi: ${entry.compressedSize} B")
-                            appendLine("Ukuran Asli: ${entry.uncompressedSize} B")
-                            appendLine("Encryption Flag: ${entry.encryptionType}")
-                        }
+                        "Tipe: Binary File\nIndex TOC: ${entry.index}\nOffset Byte: 0x${entry.byteOffset.toString(16).uppercase()} (${entry.byteOffset})\nUkuran Terkompresi: ${entry.compressedSize} B\nUkuran Asli: ${entry.uncompressedSize} B\nEncryption Flag: ${entry.encryptionType}"
                     )
-                    1 -> {
+                    "Ekstrak File" -> {
                         pendingExtractEntry = entry
                         saveExtractLauncher.launch(entry.name)
                     }
-                    2 -> {
-                        pendingReplaceEntry = entry
+                    "Buka Nested .RPF" -> openNestedRpf(entry)
+                    "Replace (Uncompressed / RAW)" -> {
+                        pendingReplaceBinary = entry
                         pendingReplaceCompress = false
-                        pickReplaceLauncher.launch(arrayOf("*/*"))
+                        pickReplaceBinaryLauncher.launch(arrayOf("*/*"))
                     }
-                    3 -> {
-                        pendingReplaceEntry = entry
+                    "Replace (ZLIB Deflate)" -> {
+                        pendingReplaceBinary = entry
                         pendingReplaceCompress = true
-                        pickReplaceLauncher.launch(arrayOf("*/*"))
+                        pickReplaceBinaryLauncher.launch(arrayOf("*/*"))
                     }
                 }
             }
@@ -321,25 +445,25 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun showResourceEntryDialog(entry: RpfEntry.ResourceFile) {
-        val options = arrayOf("Info Detail", "Ekstrak Raw Resource")
+        val arch = archive ?: return
+        val optionsList = mutableListOf("Info Detail", "Ekstrak Raw Resource")
+        if (arch.canWrite()) optionsList.add("Replace Resource (RSC7)")
+
         MaterialAlertDialogBuilder(this)
             .setTitle(entry.name)
-            .setItems(options) { _, which ->
-                when (which) {
-                    0 -> showInfoDialog(
+            .setItems(optionsList.toTypedArray()) { _, which ->
+                when (optionsList[which]) {
+                    "Info Detail" -> showInfoDialog(
                         entry.name,
-                        buildString {
-                            appendLine("Tipe: RSC7 Resource")
-                            appendLine("Index TOC: ${entry.index}")
-                            appendLine("Offset Byte: 0x${entry.byteOffset.toString(16).uppercase()}")
-                            appendLine("Ukuran Slot: ${if (entry.isExtendedSize) ">16 MB (extended)" else "${entry.fileSize} B"}")
-                            appendLine("System Flags: 0x${entry.systemFlags.toUInt().toString(16).uppercase()}")
-                            appendLine("Graphics Flags: 0x${entry.graphicsFlags.toUInt().toString(16).uppercase()}")
-                        }
+                        "Tipe: RSC7 Resource\nIndex TOC: ${entry.index}\nOffset Byte: 0x${entry.byteOffset.toString(16).uppercase()}\nUkuran Slot: ${if (entry.isExtendedSize) ">16 MB (extended)" else "${entry.fileSize} B"}\nSystem Flags: 0x${entry.systemFlags.toUInt().toString(16).uppercase()}\nGraphics Flags: 0x${entry.graphicsFlags.toUInt().toString(16).uppercase()}"
                     )
-                    1 -> {
+                    "Ekstrak Raw Resource" -> {
                         pendingExtractEntry = entry
                         saveExtractLauncher.launch(entry.name)
+                    }
+                    "Replace Resource (RSC7)" -> {
+                        pendingReplaceResource = entry
+                        pickReplaceResourceLauncher.launch(arrayOf("*/*"))
                     }
                 }
             }
@@ -366,22 +490,22 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun performReplace(entry: RpfEntry.BinaryFile, srcUri: Uri, compress: Boolean) {
-        val arch = archive ?: return
+    private fun performReplaceBinary(entry: RpfEntry.BinaryFile, srcUri: Uri, compress: Boolean) {
+        val frame = currentFrame ?: return
         setLoading(true, "Mengganti ${entry.name}...")
         lifecycleScope.launch {
             try {
                 val res = withContext(Dispatchers.IO) {
                     contentResolver.openInputStream(srcUri)?.use { input ->
-                        arch.replaceBinaryFile(entry, input, compress)
+                        frame.archive.replaceBinaryFile(entry, input, compress)
                     } ?: throw IllegalStateException("Tidak dapat membaca file pengganti.")
                 }
-                renderCurrentDirectory()
+                if (archiveFrames.size > 1) frame.isDirty = true
+                renderCurrentFrame()
                 val where = if (res.inPlace) "In-place (slot lama)" else "Append di akhir arsip"
                 showInfoDialog(
                     "Replace Berhasil",
                     "File: ${entry.name}\nMetode: $where\nOffset baru: 0x${res.newOffsetBytes.toString(16).uppercase()}\nUkuran baru: ${RpfEntryAdapter.formatBytes(res.uncompressedBytes)}\nTersimpan di arsip: ${RpfEntryAdapter.formatBytes(res.storedBytes)}"
-
                 )
             } catch (e: Exception) {
                 showInfoDialog("Gagal replace", e.message ?: e.toString())
@@ -389,6 +513,131 @@ class MainActivity : AppCompatActivity() {
                 setLoading(false)
             }
         }
+    }
+
+    private fun performReplaceResource(entry: RpfEntry.ResourceFile, srcUri: Uri) {
+        val frame = currentFrame ?: return
+        setLoading(true, "Mengganti resource ${entry.name}...")
+        lifecycleScope.launch {
+            try {
+                val res = withContext(Dispatchers.IO) {
+                    contentResolver.openInputStream(srcUri)?.use { input ->
+                        frame.archive.replaceResourceFile(entry, input)
+                    } ?: throw IllegalStateException("Tidak dapat membaca file resource pengganti.")
+                }
+                if (archiveFrames.size > 1) frame.isDirty = true
+                renderCurrentFrame()
+                val where = if (res.inPlace) "In-place (slot lama)" else "Append di akhir arsip"
+                showInfoDialog(
+                    "Replace RSC7 Berhasil",
+                    "Resource: ${entry.name}\nMetode: $where\nOffset baru: 0x${res.newOffsetBytes.toString(16).uppercase()}\nUkuran baru: ${RpfEntryAdapter.formatBytes(res.storedBytes)}"
+                )
+            } catch (e: Exception) {
+                showInfoDialog("Gagal replace RSC7", e.message ?: e.toString())
+            } finally {
+                setLoading(false)
+            }
+        }
+    }
+
+    private fun performInstallModZip(zipUri: Uri) {
+        val frame = currentFrame ?: return
+        val name = queryDisplayName(zipUri) ?: "paket mod"
+        setLoading(true, "Memasang $name...")
+        lifecycleScope.launch {
+            try {
+                val gtaBaseDir = if (frame.isDirectFile) frame.archive.file.parentFile else null
+                val report = withContext(Dispatchers.IO) {
+                    contentResolver.openInputStream(zipUri)?.use { input ->
+                        ModPackageInstaller.installFromZip(frame.archive, input, gtaBaseDir)
+                    } ?: throw IllegalStateException("Tidak dapat membuka file .zip/.oiv.")
+                }
+                if (archiveFrames.size > 1 && (report.replacedFiles.isNotEmpty() || report.registeredDlcPacks.isNotEmpty())) {
+                    frame.isDirty = true
+                }
+                renderCurrentFrame()
+
+                val msg = buildString {
+                    if (report.replacedFiles.isNotEmpty()) {
+                        appendLine("Diganti (${report.replacedFiles.size}):")
+                        report.replacedFiles.forEach { appendLine("• $it") }
+                    }
+                    if (report.registeredDlcPacks.isNotEmpty()) {
+                        appendLine("\nTerdaftar di dlclist.xml:")
+                        report.registeredDlcPacks.forEach { appendLine("• dlcpacks:/$it/") }
+                    }
+                    if (report.copiedDlcFiles.isNotEmpty()) {
+                        appendLine("\nDisalin ke folder game:")
+                        report.copiedDlcFiles.forEach { appendLine("• $it") }
+                    }
+                    if (report.skippedFiles.isNotEmpty()) {
+                        appendLine("\nTidak cocok di arsip ini (${report.skippedFiles.size}):")
+                        report.skippedFiles.take(10).forEach { appendLine("• $it") }
+                        if (report.skippedFiles.size > 10) appendLine("• ...dan ${report.skippedFiles.size - 10} lainnya")
+                    }
+                    if (report.notes.isNotEmpty()) {
+                        appendLine("\nCatatan:")
+                        report.notes.forEach { appendLine("• $it") }
+                    }
+                    if (isEmpty()) {
+                        append("Tidak ada file di paket mod yang cocok dengan isi arsip ini.")
+                    }
+                }
+                showInfoDialog("Hasil Install Mod", msg.trim())
+            } catch (e: Exception) {
+                showInfoDialog("Gagal Install .ZIP/.OIV", e.message ?: e.toString())
+            } finally {
+                setLoading(false)
+            }
+        }
+    }
+
+    private fun showDlcManagerDialog() {
+        val frame = currentFrame ?: return
+        val packs = ModPackageInstaller.readDlcList(frame.archive)
+        val items = arrayOf("➕ Tambah DLC Pack baru") + packs.map { "🗑 Hapus: $it" }
+
+        MaterialAlertDialogBuilder(this)
+            .setTitle("Kelola dlclist.xml (${packs.size} pack)")
+            .setItems(items) { _, which ->
+                if (which == 0) {
+                    val input = EditText(this).apply {
+                        hint = "contoh: gtr35"
+                        setPadding(48, 32, 48, 32)
+                    }
+                    MaterialAlertDialogBuilder(this)
+                        .setTitle("Tambah DLC Pack")
+                        .setMessage("Masukkan nama folder di dalam dlcpacks/:")
+                        .setView(input)
+                        .setPositiveButton("Tambahkan") { _, _ ->
+                            val packName = input.text.toString().trim()
+                            if (packName.isNotEmpty()) {
+                                val ok = ModPackageInstaller.addDlcPack(frame.archive, packName)
+                                val msg = if (ok) "Ditambahkan: dlcpacks:/$packName/" else "Sudah ada atau gagal menambahkan."
+                                Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
+                                if (ok && archiveFrames.size > 1) frame.isDirty = true
+                                renderCurrentFrame()
+                            }
+                        }
+                        .setNegativeButton("Batal", null)
+                        .show()
+                } else {
+                    val targetPack = packs[which - 1]
+                    MaterialAlertDialogBuilder(this)
+                        .setTitle("Hapus dari dlclist.xml?")
+                        .setMessage("Hapus entri dlcpacks:/$targetPack/?")
+                        .setPositiveButton("Hapus") { _, _ ->
+                            val ok = ModPackageInstaller.removeDlcPack(frame.archive, targetPack)
+                            Toast.makeText(this, if (ok) "Dihapus: $targetPack" else "Gagal menghapus.", Toast.LENGTH_SHORT).show()
+                            if (ok && archiveFrames.size > 1) frame.isDirty = true
+                            renderCurrentFrame()
+                        }
+                        .setNegativeButton("Batal", null)
+                        .show()
+                }
+            }
+            .setNegativeButton("Tutup", null)
+            .show()
     }
 
     private fun showInfoDialog(title: String, msg: String) {
@@ -436,8 +685,18 @@ class MainActivity : AppCompatActivity() {
         return outFile
     }
 
+    private fun closeAllFrames() {
+        while (archiveFrames.isNotEmpty()) {
+            val f = archiveFrames.removeLast()
+            f.archive.close()
+            if (f.parentEntry != null) {
+                f.archive.file.delete()
+            }
+        }
+    }
+
     override fun onDestroy() {
-        archive?.close()
+        closeAllFrames()
         super.onDestroy()
     }
 }
