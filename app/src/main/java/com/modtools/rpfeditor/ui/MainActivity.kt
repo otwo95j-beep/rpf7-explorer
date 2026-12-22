@@ -118,6 +118,7 @@ class MainActivity : AppCompatActivity() {
         binding.btnInstallMod.setOnClickListener { installModLauncher.launch(arrayOf("*/*")) }
         binding.btnDlcList.setOnClickListener { showDlcManagerDialog() }
         binding.btnSaveNested.setOnClickListener { saveNestedToParent() }
+        binding.btnConvertX64.setOnClickListener { confirmConvertX64() }
 
         binding.etSearch.addTextChangedListener(object : TextWatcher {
             override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
@@ -326,6 +327,7 @@ class MainActivity : AppCompatActivity() {
         binding.fabOpenRpf.visibility = View.VISIBLE
 
         binding.btnDlcList.visibility = if (arch.findBinaryByName("dlclist.xml") != null) View.VISIBLE else View.GONE
+        binding.btnConvertX64.visibility = if (arch.findDirectoriesByName("x64").isNotEmpty()) View.VISIBLE else View.GONE
         binding.btnSaveNested.visibility = if (isNested && frame.isDirty) View.VISIBLE else View.GONE
 
         binding.tvBanner.visibility = when {
@@ -590,6 +592,37 @@ class MainActivity : AppCompatActivity() {
                 setLoading(false)
             }
         }
+    }
+
+    private fun confirmConvertX64() {
+        val frame = currentFrame ?: return
+        MaterialAlertDialogBuilder(this)
+            .setTitle("Ubah x64 → android?")
+            .setMessage("Mengganti nama folder 'x64' menjadi 'android' langsung di header/TOC tanpa menulis ulang seluruh isi arsip, plus memperbarui referensi 'x64/' di content.xml & setup2.xml bila ada.\n\nPastikan sudah backup file .rpf aslinya.")
+            .setPositiveButton("Ubah Sekarang") { _, _ ->
+                setLoading(true, "Mengubah x64 → android...")
+                lifecycleScope.launch {
+                    try {
+                        val changes = withContext(Dispatchers.IO) {
+                            ModPackageInstaller.convertX64ToAndroid(frame.archive)
+                        }
+                        if (archiveFrames.size > 1 && changes.isNotEmpty()) frame.isDirty = true
+                        renderCurrentFrame()
+                        val msg = if (changes.isEmpty()) {
+                            "Tidak ada folder x64 atau referensi yang perlu diubah."
+                        } else {
+                            changes.joinToString("\n") { "• $it" }
+                        }
+                        showInfoDialog("Konversi x64 → android Selesai", msg)
+                    } catch (e: Exception) {
+                        showInfoDialog("Gagal konversi", e.message ?: e.toString())
+                    } finally {
+                        setLoading(false)
+                    }
+                }
+            }
+            .setNegativeButton("Batal", null)
+            .show()
     }
 
     private fun showDlcManagerDialog() {

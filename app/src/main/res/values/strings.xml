@@ -6,6 +6,7 @@
     <string name="install_mod">Install .ZIP / .OIV</string>
     <string name="save_nested">Simpan ke Induk</string>
     <string name="dlc_manager">dlclist.xml</string>
+    <string name="convert_x64">x64 → android</string>
     <string name="search_hint">Cari nama file atau folder...</string>
     <string name="empty_state_title">Belum ada arsip terbuka</string>
     <string name="empty_state_desc">Pilih file .rpf dari penyimpanan HP untuk browse, ekstrak, replace file/RSC7, atau install mod grafik &amp; mobil langsung dari .zip/.oiv.</string>

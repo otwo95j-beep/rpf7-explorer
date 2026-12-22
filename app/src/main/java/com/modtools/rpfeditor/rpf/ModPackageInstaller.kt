@@ -71,13 +71,13 @@ object ModPackageInstaller {
                         if (dlcName != null) {
                             detectedDlcNames.add(dlcName)
                             if (gtaBaseDir != null && gtaBaseDir.exists() && gtaBaseDir.canWrite()) {
-                                val targetDir = File(gtaBaseDir, "dlcpacks/$dlcName")
+                                val targetDir = File(gtaBaseDir, "android/dlcpacks/$dlcName")
                                 if (!targetDir.exists()) targetDir.mkdirs()
                                 val targetFile = File(targetDir, "dlc.rpf")
                                 FileOutputStream(targetFile).use { fos ->
                                     zis.copyTo(fos, bufferSize = 64 * 1024)
                                 }
-                                copiedDlc.add("dlcpacks/$dlcName/dlc.rpf")
+                                copiedDlc.add("android/dlcpacks/$dlcName/dlc.rpf")
                             } else {
                                 notes.add("Folder dlcpacks belum bisa ditulis langsung; salin manual dlc.rpf ke dlcpacks/$dlcName/.")
                             }
@@ -144,6 +144,37 @@ object ModPackageInstaller {
             skippedFiles = skipped,
             notes = notes
         )
+    }
+
+    /**
+     * Mengubah folder 'x64' menjadi 'android' di TOC dan memperbarui referensi jalur 'x64/'
+     * di content.xml serta setup2.xml (jika ada) agar kompatibel dengan port Android.
+     */
+    fun convertX64ToAndroid(archive: Rpf7Archive): List<String> {
+        if (!archive.canWrite()) {
+            throw IllegalStateException("Konversi x64 → android hanya mendukung arsip OPEN / NONE.")
+        }
+        val log = mutableListOf<String>()
+
+        val x64Dirs = archive.findDirectoriesByName("x64")
+        for (dir in x64Dirs) {
+            archive.renameEntry(dir, "android")
+            log.add("Folder '${dir.name}' (TOC #${dir.index}) → 'android'")
+        }
+
+        val xmlNames = listOf("content.xml", "setup2.xml")
+        val pathRegex = Regex("""(?<![A-Za-z0-9_])x64/""", RegexOption.IGNORE_CASE)
+        for (xmlName in xmlNames) {
+            val entry = archive.findBinaryByName(xmlName) ?: continue
+            val xml = String(archive.readEntryBytes(entry), Charsets.UTF_8)
+            if (pathRegex.containsMatchIn(xml)) {
+                val updated = pathRegex.replace(xml, "android/")
+                archive.replaceBinaryBytes(entry, updated.toByteArray(Charsets.UTF_8), compress = true)
+                log.add("$xmlName: referensi 'x64/' diubah ke 'android/'")
+            }
+        }
+
+        return log
     }
 
     fun readDlcList(archive: Rpf7Archive): List<String> {

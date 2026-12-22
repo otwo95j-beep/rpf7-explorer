@@ -225,6 +225,91 @@ class Rpf7Archive(
     fun canWrite(): Boolean =
         header.encryption == RpfEncryption.OPEN || header.encryption == RpfEncryption.NONE
 
+    fun findDirectoriesByName(dirName: String): List<RpfEntry.Directory> {
+        val target = dirName.trim().lowercase()
+        return entries.filterIsInstance<RpfEntry.Directory>()
+            .filter { it.index != 0 && it.name.lowercase() == target }
+    }
+
+    /**
+     * Mengubah nama entri (folder atau file) di dalam names table tanpa menulis ulang data 2GB+.
+     * Mengecek sisa ruang kosong sebelum offset file pertama agar arsip tetap aman dan tidak korup.
+     */
+    fun renameEntry(entry: RpfEntry, newName: String): Boolean {
+        if (!canWrite()) {
+            throw IllegalStateException("Ubah nama hanya mendukung arsip OPEN / NONE.")
+        }
+        val cleanName = newName.trim()
+        if (cleanName.isEmpty()) {
+            throw IllegalArgumentException("Nama baru tidak boleh kosong.")
+        }
+
+        val nameBytes = cleanName.toByteArray(Charsets.UTF_8) + byteArrayOf(0)
+        val tocBase = HEADER_SIZE + header.entriesCount.toLong() * ENTRY_SIZE
+
+        // Cari offset byte data terkecil dari semua file non-folder
+        val minDataOffset = entries.mapNotNull { e ->
+            when (e) {
+                is RpfEntry.BinaryFile -> if (e.storedSize > 0) e.byteOffset else null
+                is RpfEntry.ResourceFile -> e.byteOffset
+                is RpfEntry.Directory -> null
+            }
+        }.minOrNull() ?: raf.length()
+
+        val newNameOffset = namesTable.size
+        val newNamesEnd = tocBase + newNameOffset.toLong() + nameBytes.size.toLong()
+        if (newNamesEnd > minDataOffset) {
+            throw IllegalStateException(
+                "Ruang header tidak cukup untuk menambah nama '$cleanName' " +
+                "(butuh ${newNamesEnd - tocBase} B, tersedia ${minDataOffset - tocBase} B)."
+            )
+        }
+        if (entry !is RpfEntry.Directory && newNameOffset > 0xFFFF) {
+            throw IllegalStateException("Offset nama file melebihi batas 16-bit RPF7.")
+        }
+
+        val newNamesTable = namesTable + nameBytes
+        val writeRaf = RandomAccessFile(file, "rw")
+        try {
+            // 1. Tulis names table baru (hanya menambah string baru di ujung)
+            writeRaf.seek(tocBase + newNameOffset.toLong())
+            writeRaf.write(nameBytes)
+
+            // 2. Update header.namesLength (offset 0x08, 4 byte LE)
+            val lenBuf = ByteArray(4)
+            writeUInt32LE(lenBuf, 0, newNamesTable.size)
+            writeRaf.seek(8L)
+            writeRaf.write(lenBuf)
+
+            // 3. Update nameOffset pada entri TOC
+            val entryPos = HEADER_SIZE + entry.index.toLong() * ENTRY_SIZE
+            val tocBuf = ByteArray(ENTRY_SIZE)
+            writeRaf.seek(entryPos)
+            writeRaf.readFully(tocBuf)
+
+            if (entry is RpfEntry.Directory) {
+                writeUInt32LE(tocBuf, 0, newNameOffset)
+            } else {
+                tocBuf[0] = (newNameOffset and 0xFF).toByte()
+                tocBuf[1] = ((newNameOffset shr 8) and 0xFF).toByte()
+            }
+            writeRaf.seek(entryPos)
+            writeRaf.write(tocBuf)
+
+            // 4. Sinkronisasi state di memori
+            namesTable = newNamesTable
+            header = header.copy(namesLength = newNamesTable.size)
+            entries[entry.index] = when (entry) {
+                is RpfEntry.Directory -> entry.copy(name = cleanName, nameOffset = newNameOffset)
+                is RpfEntry.BinaryFile -> entry.copy(name = cleanName, nameOffset = newNameOffset)
+                is RpfEntry.ResourceFile -> entry.copy(name = cleanName, nameOffset = newNameOffset)
+            }
+            return true
+        } finally {
+            writeRaf.close()
+        }
+    }
+
     fun getTotalEntries(): Int = entries.size
 
     fun readEntryBytes(entry: RpfEntry): ByteArray {
