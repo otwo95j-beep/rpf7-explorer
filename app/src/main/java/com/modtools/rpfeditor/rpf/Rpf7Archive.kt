@@ -222,6 +222,19 @@ class Rpf7Archive(
         } as? RpfEntry.BinaryFile
     }
 
+    fun findResourceByName(fileName: String): RpfEntry.ResourceFile? {
+        val target = fileName.trim().lowercase()
+        return entries.firstOrNull {
+            it is RpfEntry.ResourceFile && it.name.lowercase() == target
+        } as? RpfEntry.ResourceFile
+    }
+
+    fun hasVehicleResources(): Boolean {
+        return entries.any {
+            it is RpfEntry.ResourceFile && it.name.lowercase().endsWith(".yft")
+        }
+    }
+
     fun canWrite(): Boolean =
         header.encryption == RpfEncryption.OPEN || header.encryption == RpfEncryption.NONE
 

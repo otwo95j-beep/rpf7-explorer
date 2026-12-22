@@ -6,6 +6,7 @@
     <string name="install_mod">Install .ZIP / .OIV</string>
     <string name="save_nested">Simpan ke Induk</string>
     <string name="dlc_manager">dlclist.xml</string>
+    <string name="visual_preset">Preset Grafik</string>
     <string name="convert_x64">x64 → android</string>
     <string name="fix_toc">Perbaiki Urutan TOC</string>
     <string name="search_hint">Cari nama file atau folder...</string>

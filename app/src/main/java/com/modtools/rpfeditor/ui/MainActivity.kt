@@ -26,6 +26,10 @@ import com.modtools.rpfeditor.rpf.Rpf7Archive
 import com.modtools.rpfeditor.rpf.RpfEncryption
 import com.modtools.rpfeditor.rpf.RpfEntry
 import com.modtools.rpfeditor.rpf.RpfKeyManager
+import com.modtools.rpfeditor.rpf.VisualPreset
+import com.modtools.rpfeditor.rpf.VehicleReplaceReport
+import com.modtools.rpfeditor.rpf.VehicleReplacer
+import com.modtools.rpfeditor.rpf.VisualPresetEngine
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -68,6 +72,14 @@ class MainActivity : AppCompatActivity() {
         ActivityResultContracts.OpenDocument()
     ) { uri ->
         if (uri != null) importAesKeyFromUri(uri)
+    }
+
+    private val replaceVehicleLauncher = registerForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            runVehicleReplace(uri)
+        }
     }
 
     private val installModLauncher = registerForActivityResult(
@@ -120,6 +132,8 @@ class MainActivity : AppCompatActivity() {
         binding.btnSaveNested.setOnClickListener { saveNestedToParent() }
         binding.btnConvertX64.setOnClickListener { confirmConvertX64() }
         binding.btnFixToc.setOnClickListener { performFixToc() }
+        binding.btnVisualPreset.setOnClickListener { showVisualPresetDialog() }
+        binding.btnReplaceVehicle.setOnClickListener { replaceVehicleLauncher.launch(arrayOf("*/*")) }
 
         binding.etSearch.addTextChangedListener(object : TextWatcher {
             override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
@@ -330,6 +344,8 @@ class MainActivity : AppCompatActivity() {
         binding.btnDlcList.visibility = if (arch.findBinaryByName("dlclist.xml") != null) View.VISIBLE else View.GONE
         binding.btnConvertX64.visibility = if (arch.findDirectoriesByName("x64").isNotEmpty()) View.VISIBLE else View.GONE
         binding.btnFixToc.visibility = if (arch.hasUnsortedDirectories()) View.VISIBLE else View.GONE
+        binding.btnVisualPreset.visibility = if (arch.findBinaryByName("visualsettings.dat") != null) View.VISIBLE else View.GONE
+        binding.btnReplaceVehicle.visibility = if (arch.hasVehicleResources()) View.VISIBLE else View.GONE
         binding.btnSaveNested.visibility = if (isNested && frame.isDirty) View.VISIBLE else View.GONE
 
         binding.tvBanner.visibility = when {
@@ -647,6 +663,128 @@ class MainActivity : AppCompatActivity() {
                 setLoading(false)
             }
         }
+    }
+
+    private fun runVehicleReplace(zipUri: Uri) {
+        val frame = archiveStack.lastOrNull() ?: return
+        val arch = frame.archive
+        if (!arch.canWrite()) {
+            toast("Arsip target harus OPEN / NONE (Direct R/W).")
+            return
+        }
+        binding.progressBar.visibility = View.VISIBLE
+        lifecycleScope.launch {
+            try {
+                val report = withContext(Dispatchers.IO) {
+                    VehicleReplacer.replaceFromZip(this@MainActivity, arch, zipUri, frame.displayName)
+                }
+                if (report.replaced.isNotEmpty() && archiveStack.size > 1) {
+                    frame.isDirty = true
+                }
+                updateUiFromFrame()
+                showVehicleReplaceReport(report, archiveStack.size > 1)
+            } catch (e: Exception) {
+                AlertDialog.Builder(this@MainActivity)
+                    .setTitle("Gagal Replace Mobil")
+                    .setMessage(e.message ?: "Error tidak dikenal")
+                    .setPositiveButton("OK", null)
+                    .show()
+            } finally {
+                binding.progressBar.visibility = View.GONE
+            }
+        }
+    }
+
+    private fun showVehicleReplaceReport(report: VehicleReplaceReport, isNested: Boolean) {
+        val sb = StringBuilder()
+        if (report.replaced.isNotEmpty()) {
+            sb.appendLine("Berhasil diganti (${report.replaced.size}):")
+            report.replaced.forEach { sb.appendLine("• $it") }
+            if (report.backedUpCount > 0) {
+                sb.appendLine("\nAuto-backup asli: ${report.backedUpCount} file disimpan.")
+            }
+        } else {
+            sb.appendLine("Tidak ada file mobil yang diganti.")
+        }
+        if (report.skipped.isNotEmpty()) {
+            sb.appendLine("\nDilewati (${report.skipped.size}):")
+            report.skipped.forEach { sb.appendLine("• $it") }
+        }
+        if (report.unmatched.isNotEmpty()) {
+            sb.appendLine("\nTidak ketemu di arsip ini (${report.unmatched.size}):")
+            report.unmatched.take(10).forEach { sb.appendLine("• $it") }
+            if (report.unmatched.size > 10) sb.appendLine("• ...dan ${report.unmatched.size - 10} lainnya")
+        }
+        if (isNested && report.replaced.isNotEmpty()) {
+            sb.appendLine("\nPENTING: Tekan 'Simpan ke Induk' di atas agar perubahan tersimpan ke arsip utama!")
+        }
+        AlertDialog.Builder(this)
+            .setTitle("Hasil Replace Mobil")
+            .setMessage(sb.toString().trim())
+            .setPositiveButton("OK", null)
+            .show()
+    }
+
+    private fun showVisualPresetDialog() {
+        val frame = currentFrame ?: return
+        val presets = VisualPreset.entries
+        val hasBackup = VisualPresetEngine.hasBackup(this)
+        val labels = presets.map { "${it.title}\n${it.subtitle}" }.toMutableList()
+        if (hasBackup) labels.add("↩ Restore visualsettings.dat Asli")
+
+        MaterialAlertDialogBuilder(this)
+            .setTitle("Preset Grafik Ala ENB (Mobile)")
+            .setItems(labels.toTypedArray()) { _, which ->
+                if (which < presets.size) {
+                    val chosen = presets[which]
+                    setLoading(true, "Menerapkan preset ${chosen.title}...")
+                    lifecycleScope.launch {
+                        try {
+                            val res = withContext(Dispatchers.IO) {
+                                VisualPresetEngine.applyPreset(this@MainActivity, frame.archive, chosen)
+                            }
+                            if (archiveFrames.size > 1) frame.isDirty = true
+                            renderCurrentFrame()
+                            val msg = buildString {
+                                appendLine("Preset: ${res.presetName}")
+                                appendLine("Parameter diubah: ${res.modifiedKeys}")
+                                if (res.backupCreated) appendLine("Backup asli disimpan otomatis di aplikasi.")
+                                if (res.sampleChanges.isNotEmpty()) {
+                                    appendLine("\nContoh perubahan:")
+                                    res.sampleChanges.forEach { appendLine("• $it") }
+                                }
+                            }
+                            showInfoDialog("Preset Diterapkan", msg.trim())
+                        } catch (e: Exception) {
+                            showInfoDialog("Gagal menerapkan preset", e.message ?: e.toString())
+                        } finally {
+                            setLoading(false)
+                        }
+                    }
+                } else {
+                    setLoading(true, "Mengembalikan visualsettings.dat asli...")
+                    lifecycleScope.launch {
+                        try {
+                            val ok = withContext(Dispatchers.IO) {
+                                VisualPresetEngine.restoreOriginal(this@MainActivity, frame.archive)
+                            }
+                            if (ok) {
+                                if (archiveFrames.size > 1) frame.isDirty = true
+                                renderCurrentFrame()
+                                showInfoDialog("Berhasil Restore", "visualsettings.dat asli berhasil dikembalikan ke update.rpf.")
+                            } else {
+                                showInfoDialog("Info", "Belum ada backup asli yang tersimpan.")
+                            }
+                        } catch (e: Exception) {
+                            showInfoDialog("Gagal restore", e.message ?: e.toString())
+                        } finally {
+                            setLoading(false)
+                        }
+                    }
+                }
+            }
+            .setNegativeButton("Tutup", null)
+            .show()
     }
 
     private fun showDlcManagerDialog() {
