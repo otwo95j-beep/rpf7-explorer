@@ -1024,7 +1024,7 @@ class MainActivity : AppCompatActivity() {
         if (hits.isEmpty()) {
             showInfoDialog(
                 "Tidak Ketemu",
-                "Tidak ditemukan '$label' di patchday* maupun arsip base (androide.rpf / x64e.rpf)."
+                "Tidak ditemukan '$label' di update/android/dlcpacks/patchday* maupun androide.rpf."
             )
             return
         }

@@ -19,7 +19,7 @@ data class PatchdayHit(
 
 object PatchdayVehicleScanner {
 
-    private const val MAX_SCAN_NESTED_BYTES = 512L * 1024L * 1024L
+    private const val MAX_SCAN_NESTED_BYTES = 4096L * 1024L * 1024L
     private val PATCHDAY_REGEX = Regex("patchday(\\d+)", RegexOption.IGNORE_CASE)
 
     fun extractTargetNamesFromZip(context: Context, zipUri: Uri): List<String> {
@@ -88,9 +88,7 @@ object PatchdayVehicleScanner {
 
         val dlcBases = listOf(
             File(gameDir, "mods/update/android/dlcpacks") to true,
-            File(gameDir, "mods/update/x64/dlcpacks") to true,
-            File(gameDir, "update/android/dlcpacks") to false,
-            File(gameDir, "update/x64/dlcpacks") to false
+            File(gameDir, "update/android/dlcpacks") to false
         )
 
         for ((baseDir, isMods) in dlcBases) {
@@ -106,11 +104,9 @@ object PatchdayVehicleScanner {
             }
         }
 
-        // Base archives (prioritas paling rendah)
+        // Base archives (Android port memakai androide.rpf, bukan x64e.rpf)
         addCandidate(File(gameDir, "mods/androide.rpf"), "MODS • androide.rpf (base)", -1, true)
         addCandidate(File(gameDir, "androide.rpf"), "androide.rpf (base)", -1, false)
-        addCandidate(File(gameDir, "mods/x64e.rpf"), "MODS • x64e.rpf (base)", -1, true)
-        addCandidate(File(gameDir, "x64e.rpf"), "x64e.rpf (base)", -1, false)
 
         // Urutkan dari prioritas tertinggi: patchday terbesar dulu, mods/ lebih unggul
         val sorted = candidates.sortedWith(
