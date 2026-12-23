@@ -677,7 +677,12 @@ class Rpf7Archive(
 
             if (payloadBytes.size.toLong() <= oldSlotCapacity && entry.byteOffset >= minDataOffset) {
                 writeRaf.seek(entry.byteOffset)
-                writeRaf.write(payloadBytes)
+                if (headerToWrite != null) {
+                    writeRaf.write(headerToWrite)
+                    writeRaf.write(payloadBytes, 16, payloadBytes.size - 16)
+                } else {
+                    writeRaf.write(payloadBytes)
+                }
                 val pad = (oldSlotCapacity - payloadBytes.size).toInt()
                 if (pad > 0) writeRaf.write(ByteArray(pad))
                 newOffsetBlocks = entry.offsetBlocks
@@ -693,7 +698,12 @@ class Rpf7Archive(
                     throw IllegalStateException("Arsip melebihi batas offset 24-bit RPF7 (8 GB).")
                 }
                 writeRaf.seek(alignedEnd)
-                writeRaf.write(payloadBytes)
+                if (headerToWrite != null) {
+                    writeRaf.write(headerToWrite)
+                    writeRaf.write(payloadBytes, 16, payloadBytes.size - 16)
+                } else {
+                    writeRaf.write(payloadBytes)
+                }
                 val endPad = (alignUp(payloadBytes.size.toLong(), BLOCK_SIZE) - payloadBytes.size).toInt()
                 if (endPad > 0) writeRaf.write(ByteArray(endPad))
                 newOffsetBlocks = newBlocksLong.toInt()
@@ -756,8 +766,9 @@ class Rpf7Archive(
         if (payloadBytes.isEmpty()) {
             throw IllegalArgumentException("File pengganti kosong.")
         }
-        if (payloadBytes.size > 0xFFFFFF) {
-            throw IllegalArgumentException("Ukuran resource melebihi 16 MB (extended RSC7 belum didukung).")
+        val maxExtendedSize = 64 * 1024 * 1024
+        if (payloadBytes.size > maxExtendedSize) {
+            throw IllegalArgumentException("Ukuran resource melebihi batas aman RAM 64 MB.")
         }
 
         var newSysFlags = entry.systemFlags
@@ -768,6 +779,21 @@ class Rpf7Archive(
                 newSysFlags = readUInt32LE(payloadBytes, 8)
                 newGfxFlags = readUInt32LE(payloadBytes, 12)
             }
+        }
+
+        val isExtendedWrite = payloadBytes.size >= 0xFFFFFF
+        val tocSizeField = if (isExtendedWrite) 0xFFFFFF else payloadBytes.size
+        val headerToWrite: ByteArray? = if (isExtendedWrite && payloadBytes.size >= 16) {
+            val hdr = payloadBytes.copyOfRange(0, 16)
+            val sz = payloadBytes.size
+            // RPF7 extended RSC7 size scrambled in header bytes 7, 14, 5, 2 (CodeWalker / RageLib spec)
+            hdr[7] = (sz and 0xFF).toByte()
+            hdr[14] = ((sz ushr 8) and 0xFF).toByte()
+            hdr[5] = ((sz ushr 16) and 0xFF).toByte()
+            hdr[2] = ((sz ushr 24) and 0xFF).toByte()
+            hdr
+        } else {
+            null
         }
 
         val oldSize = if (entry.isExtendedSize) 0L else entry.fileSize.toLong()
@@ -811,7 +837,7 @@ class Rpf7Archive(
             writeRaf.seek(entryPos)
             writeRaf.readFully(tocBuf)
 
-            writeUInt24LE(tocBuf, 2, payloadBytes.size)
+            writeUInt24LE(tocBuf, 2, tocSizeField)
             writeUInt24LE(tocBuf, 5, newOffsetBlocksRaw)
             writeUInt32LE(tocBuf, 8, newSysFlags)
             writeUInt32LE(tocBuf, 12, newGfxFlags)
@@ -821,7 +847,7 @@ class Rpf7Archive(
 
             val newOffsetBytes = (newOffsetBlocksRaw and 0x7FFFFF).toLong() * BLOCK_SIZE
             entries[entry.index] = entry.copy(
-                fileSize = payloadBytes.size,
+                fileSize = tocSizeField,
                 offsetBlocks = newOffsetBlocksRaw,
                 systemFlags = newSysFlags,
                 graphicsFlags = newGfxFlags

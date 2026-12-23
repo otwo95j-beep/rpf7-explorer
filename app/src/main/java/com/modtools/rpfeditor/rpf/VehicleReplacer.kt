@@ -17,7 +17,7 @@ data class VehicleReplaceReport(
 
 object VehicleReplacer {
 
-    private const val MAX_RSC7_SIZE = 0xFFFFFF
+    private const val MAX_RSC7_SIZE = 64 * 1024 * 1024
     private const val MAX_NESTED_RPF_BYTES = 64L * 1024L * 1024L
     private const val MAGIC_RSC7 = 0x37435352
 
@@ -64,7 +64,7 @@ object VehicleReplacer {
                     continue
                 }
                 if (bytes.size > MAX_RSC7_SIZE) {
-                    skipped.add("$fileName (${formatSize(bytes.size.toLong())} > batas 16 MB)")
+                    skipped.add("$fileName (${formatSize(bytes.size.toLong())} > batas aman 64 MB)")
                     continue
                 }
                 if (readMagicLE(bytes) != MAGIC_RSC7) {
@@ -111,7 +111,10 @@ object VehicleReplacer {
             }
 
             val res = archive.replaceResourceBytes(entry, bytes)
-            val mode = if (res.inPlace) "IN-PLACE" else "APPEND"
+            val mode = buildString {
+                append(if (res.inPlace) "IN-PLACE" else "APPEND")
+                if (bytes.size >= 0xFFFFFF) append(", EXT>16MB")
+            }
             replaced.add("${entry.name} -> $targetTag (${formatSize(bytes.size.toLong())}, $mode)")
         }
 
