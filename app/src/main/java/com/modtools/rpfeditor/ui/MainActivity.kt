@@ -201,8 +201,7 @@ class MainActivity : AppCompatActivity() {
         lifecycleScope.launch {
             val found = withContext(Dispatchers.IO) {
                 val results = mutableListOf<DetectedRpf>()
-                val rootExt = Environment.getExternalStorageDirectory()
-                val gameDir = File(rootExt, "Android/data/com.thegwchr.fuzzy/files/game")
+                val gameDir = getPreferredGameDir()
                 if (!gameDir.exists() || !gameDir.isDirectory) return@withContext results
 
                 fun addIfFile(f: File, tag: String, prio: Int) {
@@ -860,14 +859,78 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun getPreferredGameDir(): File {
+        val prefs = getSharedPreferences("rpf_editor_prefs", MODE_PRIVATE)
+        val saved = prefs.getString("custom_game_dir", null)?.trim()
+        if (!saved.isNullOrEmpty()) {
+            return File(saved)
+        }
+        val rootExt = Environment.getExternalStorageDirectory()
+        val candidates = listOf(
+            File(rootExt, "Android/data/com.thegwchr.fuzzy/files/game"),
+            File(rootExt, "GTA V PORT BECKUP"),
+            File(rootExt, "GTA V"),
+            File(rootExt, "GTAV")
+        )
+        return candidates.firstOrNull { it.exists() && it.isDirectory }
+            ?: File(rootExt, "Android/data/com.thegwchr.fuzzy/files/game")
+    }
+
+    private fun showSetGameDirDialog(onSaved: (() -> Unit)? = null) {
+        val current = getPreferredGameDir().absolutePath
+        val input = EditText(this).apply {
+            setText(current)
+            hint = "/storage/emulated/0/..."
+            setSingleLine(true)
+            setPadding(48, 32, 48, 32)
+        }
+        MaterialAlertDialogBuilder(this)
+            .setTitle("Atur Lokasi Folder Game GTA V")
+            .setMessage(
+                "Masukkan path folder game yang berisi folder update/ atau mods/ (contoh: /storage/emulated/0/Android/data/com.thegwchr.fuzzy/files/game atau /storage/emulated/0/GTA V PORT BECKUP):"
+            )
+            .setView(input)
+            .setPositiveButton("Simpan") { _, _ ->
+                val p = input.text.toString().trim().trimEnd('/')
+                if (p.isNotEmpty()) {
+                    val f = File(p)
+                    getSharedPreferences("rpf_editor_prefs", MODE_PRIVATE)
+                        .edit()
+                        .putString("custom_game_dir", p)
+                        .apply()
+                    if (f.exists() && f.isDirectory) {
+                        Toast.makeText(this, "Folder game disimpan!", Toast.LENGTH_SHORT).show()
+                        scanAndRenderDetectedArchives()
+                        onSaved?.invoke()
+                    } else {
+                        showInfoDialog(
+                            "Path Belum Terbaca",
+                            "Folder disimpan, tetapi Android tidak bisa membacanya:\n$p\n\nCatatan: Di Android 13–15, akses langsung ke Android/data/ kadang diblokir sistem (pakai salinan di luar Android/data atau buka manual lewat tombol Buka .RPF)."
+                        )
+                    }
+                }
+            }
+            .setNeutralButton("Reset Default") { _, _ ->
+                getSharedPreferences("rpf_editor_prefs", MODE_PRIVATE)
+                    .edit()
+                    .remove("custom_game_dir")
+                    .apply()
+                Toast.makeText(this, "Path dikembalikan ke default.", Toast.LENGTH_SHORT).show()
+            }
+            .setNegativeButton("Batal", null)
+            .show()
+    }
+
     private fun showPatchdayScanDialog() {
         if (!hasAllFilesAccess()) {
             requestAllFilesAccess()
             return
         }
+        val activeDir = getPreferredGameDir()
         val options = arrayOf(
             "Ketik Nama Mobil (contoh: zion / adder)",
-            "Pilih dari File .ZIP Mod Mobil"
+            "Pilih dari File .ZIP Mod Mobil",
+            "Ubah Folder Game (${activeDir.name})"
         )
         MaterialAlertDialogBuilder(this)
             .setTitle("Cari Patchday Tertinggi")
@@ -892,8 +955,10 @@ class MainActivity : AppCompatActivity() {
                         }
                         .setNegativeButton("Batal", null)
                         .show()
-                } else {
+                } else if (which == 1) {
                     scanPatchdayZipLauncher.launch(arrayOf("*/*"))
+                } else {
+                    showSetGameDirDialog()
                 }
             }
             .setNegativeButton("Batal", null)
@@ -922,10 +987,19 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun runPatchdayScan(label: String, targets: List<String>) {
-        val gameDir = File(Environment.getExternalStorageDirectory(), "Android/data/com.thegwchr.fuzzy/files/game")
-        if (!gameDir.exists()) {
+        val gameDir = getPreferredGameDir()
+        if (!gameDir.exists() || !gameDir.isDirectory) {
             setLoading(false)
-            showInfoDialog("Folder Game Tidak Ditemukan", "Tidak menemukan:\n${gameDir.absolutePath}")
+            MaterialAlertDialogBuilder(this)
+                .setTitle("Folder Game Tidak Ditemukan")
+                .setMessage(
+                    "Tidak bisa membaca:\n${gameDir.absolutePath}\n\nDi Android 13–15, akses langsung ke Android/data/ kadang dibatasi atau nama folder game berbeda. Mau atur lokasi folder game manual?"
+                )
+                .setPositiveButton("Atur Path Manual") { _, _ ->
+                    showSetGameDirDialog { runPatchdayScan(label, targets) }
+                }
+                .setNegativeButton("Tutup", null)
+                .show()
             return
         }
         setLoading(true, "Memindai patchday untuk $label...")
