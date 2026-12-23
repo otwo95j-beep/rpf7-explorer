@@ -179,8 +179,7 @@ class MainActivity : AppCompatActivity() {
 
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
-                val frame = currentFrame
-                if (frame != null && (frame.dirStack.size > 1 || archiveFrames.size > 1)) {
+                if (currentFrame != null) {
                     navigateUp()
                 } else {
                     isEnabled = false
@@ -541,7 +540,7 @@ class MainActivity : AppCompatActivity() {
             binding.tvBanner.visibility = View.VISIBLE
             binding.tvBanner.text = arch.statusMessage ?: "TOC tidak dapat dibaca."
             binding.tvSubtitle.text = "Enkripsi: ${arch.header.encryption.label}"
-            binding.btnBackDir.visibility = if (isNested) View.VISIBLE else View.GONE
+            binding.btnBackDir.visibility = View.VISIBLE
             return
         }
 
@@ -583,7 +582,7 @@ class MainActivity : AppCompatActivity() {
         currentItems = arch.getChildren(currentDir)
         adapter.submitList(currentItems)
         binding.etSearch.setText("")
-        binding.btnBackDir.visibility = if (frame.dirStack.size > 1 || isNested) View.VISIBLE else View.GONE
+        binding.btnBackDir.visibility = View.VISIBLE
         val path = frame.dirStack.joinToString(" / ") { if (it.index == 0) "root" else it.name }
         binding.tvSubtitle.text = path
     }
@@ -615,7 +614,36 @@ class MainActivity : AppCompatActivity() {
             } else {
                 popNestedFrame()
             }
+        } else {
+            returnToHomeMenu()
         }
+    }
+
+    private fun returnToHomeMenu() {
+        while (archiveFrames.isNotEmpty()) {
+            val popped = archiveFrames.removeLast()
+            val isCacheTemp = !popped.isDirectFile &&
+                popped.archive.file.absolutePath.startsWith(cacheDir.absolutePath)
+            runCatching { popped.archive.close() }
+            if (isCacheTemp) {
+                runCatching { popped.archive.file.delete() }
+            }
+        }
+        currentItems = emptyList()
+        adapter.submitList(emptyList())
+        binding.etSearch.setText("")
+        binding.rvEntries.visibility = View.GONE
+        binding.tilSearch.visibility = View.GONE
+        binding.scrollActions.visibility = View.GONE
+        binding.fabOpenRpf.visibility = View.GONE
+        binding.tvEncryptionBadge.visibility = View.GONE
+        binding.tvArchiveStats.visibility = View.GONE
+        binding.tvBanner.visibility = View.GONE
+        binding.btnBackDir.visibility = View.GONE
+        binding.tvTitle.text = getString(R.string.app_name)
+        binding.tvSubtitle.text = "RPF7 Archive Browser & Mod Installer v1.6.10"
+        binding.layoutEmpty.visibility = View.VISIBLE
+        updateStorageButton()
     }
 
     private fun popNestedFrame() {
