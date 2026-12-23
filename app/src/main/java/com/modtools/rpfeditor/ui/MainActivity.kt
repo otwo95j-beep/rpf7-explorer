@@ -26,6 +26,8 @@ import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.modtools.rpfeditor.R
 import com.modtools.rpfeditor.databinding.ActivityMainBinding
 import com.modtools.rpfeditor.rpf.ModPackageInstaller
+import com.modtools.rpfeditor.rpf.PatchdayHit
+import com.modtools.rpfeditor.rpf.PatchdayVehicleScanner
 import com.modtools.rpfeditor.rpf.Rpf7Archive
 import com.modtools.rpfeditor.rpf.RpfEncryption
 import com.modtools.rpfeditor.rpf.RpfEntry
@@ -76,6 +78,14 @@ class MainActivity : AppCompatActivity() {
         ActivityResultContracts.OpenDocument()
     ) { uri ->
         if (uri != null) importAesKeyFromUri(uri)
+    }
+
+    private val scanPatchdayZipLauncher = registerForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            runPatchdayScanFromZip(uri)
+        }
     }
 
     private val replaceVehicleLauncher = registerForActivityResult(
@@ -131,6 +141,7 @@ class MainActivity : AppCompatActivity() {
         binding.btnImportKey.setOnClickListener { importKeyLauncher.launch(arrayOf("*/*")) }
         binding.btnBackDir.setOnClickListener { navigateUp() }
         binding.btnGrantStorage.setOnClickListener { requestAllFilesAccess() }
+        binding.btnScanPatchday.setOnClickListener { showPatchdayScanDialog() }
         binding.btnInstallMod.setOnClickListener { installModLauncher.launch(arrayOf("*/*")) }
         binding.btnDlcList.setOnClickListener { showDlcManagerDialog() }
         binding.btnSaveNested.setOnClickListener { saveNestedToParent() }
@@ -847,6 +858,115 @@ class MainActivity : AppCompatActivity() {
                 setLoading(false)
             }
         }
+    }
+
+    private fun showPatchdayScanDialog() {
+        if (!hasAllFilesAccess()) {
+            requestAllFilesAccess()
+            return
+        }
+        val options = arrayOf(
+            "Ketik Nama Mobil (contoh: zion / adder)",
+            "Pilih dari File .ZIP Mod Mobil"
+        )
+        MaterialAlertDialogBuilder(this)
+            .setTitle("Cari Patchday Tertinggi")
+            .setItems(options) { _, which ->
+                if (which == 0) {
+                    val input = EditText(this).apply {
+                        hint = "contoh: adder"
+                        setSingleLine(true)
+                        setPadding(48, 32, 48, 32)
+                    }
+                    MaterialAlertDialogBuilder(this)
+                        .setTitle("Cari Mobil di Patchday")
+                        .setMessage("Masukkan nama model mobil (contoh: zion, adder, sultan):")
+                        .setView(input)
+                        .setPositiveButton("Scan Sekarang") { _, _ ->
+                            val targets = PatchdayVehicleScanner.normalizeQueryToFileNames(input.text.toString())
+                            if (targets.isEmpty()) {
+                                Toast.makeText(this, "Nama mobil belum diisi.", Toast.LENGTH_SHORT).show()
+                            } else {
+                                runPatchdayScan(input.text.toString().trim(), targets)
+                            }
+                        }
+                        .setNegativeButton("Batal", null)
+                        .show()
+                } else {
+                    scanPatchdayZipLauncher.launch(arrayOf("*/*"))
+                }
+            }
+            .setNegativeButton("Batal", null)
+            .show()
+    }
+
+    private fun runPatchdayScanFromZip(zipUri: Uri) {
+        setLoading(true, "Membaca daftar file di .ZIP...")
+        lifecycleScope.launch {
+            try {
+                val targets = withContext(Dispatchers.IO) {
+                    PatchdayVehicleScanner.extractTargetNamesFromZip(this@MainActivity, zipUri)
+                }
+                if (targets.isEmpty()) {
+                    setLoading(false)
+                    showInfoDialog("Tidak Ditemukan", "Tidak ada file .yft / .ytd di dalam .ZIP tersebut.")
+                    return@launch
+                }
+                val label = queryDisplayName(zipUri) ?: targets.first()
+                runPatchdayScan(label, targets)
+            } catch (e: Exception) {
+                setLoading(false)
+                showInfoDialog("Gagal membaca .ZIP", e.message ?: "Error tidak dikenal")
+            }
+        }
+    }
+
+    private fun runPatchdayScan(label: String, targets: List<String>) {
+        val gameDir = File(Environment.getExternalStorageDirectory(), "Android/data/com.thegwchr.fuzzy/files/game")
+        if (!gameDir.exists()) {
+            setLoading(false)
+            showInfoDialog("Folder Game Tidak Ditemukan", "Tidak menemukan:\n${gameDir.absolutePath}")
+            return
+        }
+        setLoading(true, "Memindai patchday untuk $label...")
+        lifecycleScope.launch {
+            try {
+                val key = RpfKeyManager.loadAesKey(this@MainActivity)
+                val hits = withContext(Dispatchers.IO) {
+                    PatchdayVehicleScanner.scan(this@MainActivity, gameDir, targets, key) { msg ->
+                        runOnUiThread { binding.tvLoadingText.text = msg }
+                    }
+                }
+                setLoading(false)
+                showPatchdayResultsDialog(label, hits)
+            } catch (e: Exception) {
+                setLoading(false)
+                showInfoDialog("Gagal Memindai", e.message ?: "Error tidak dikenal")
+            }
+        }
+    }
+
+    private fun showPatchdayResultsDialog(label: String, hits: List<PatchdayHit>) {
+        if (hits.isEmpty()) {
+            showInfoDialog(
+                "Tidak Ketemu",
+                "Tidak ditemukan '$label' di patchday* maupun arsip base (androide.rpf / x64e.rpf)."
+            )
+            return
+        }
+        val labels = hits.map { h ->
+            val star = if (h.isHighestPriority) "★ PRIORITAS TERTINGGI — " else ""
+            val nested = h.nestedRpfName?.let { " → $it" } ?: ""
+            "$star${h.displayTitle}$nested\n${h.matchedFiles.joinToString(", ")}\n${h.relativePath}"
+        }.toTypedArray()
+
+        MaterialAlertDialogBuilder(this)
+            .setTitle("Hasil Scan: $label (${hits.size})")
+            .setItems(labels) { _, which ->
+                openArchiveFromFile(hits[which].archiveFile)
+            }
+            .setNegativeButton("Tutup", null)
+            .show()
     }
 
     private fun runVehicleReplace(zipUri: Uri) {
