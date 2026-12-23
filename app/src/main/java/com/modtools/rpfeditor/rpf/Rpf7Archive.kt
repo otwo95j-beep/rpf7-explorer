@@ -677,12 +677,7 @@ class Rpf7Archive(
 
             if (payloadBytes.size.toLong() <= oldSlotCapacity && entry.byteOffset >= minDataOffset) {
                 writeRaf.seek(entry.byteOffset)
-                if (headerToWrite != null) {
-                    writeRaf.write(headerToWrite)
-                    writeRaf.write(payloadBytes, 16, payloadBytes.size - 16)
-                } else {
-                    writeRaf.write(payloadBytes)
-                }
+                writeRaf.write(payloadBytes)
                 val pad = (oldSlotCapacity - payloadBytes.size).toInt()
                 if (pad > 0) writeRaf.write(ByteArray(pad))
                 newOffsetBlocks = entry.offsetBlocks
@@ -698,12 +693,7 @@ class Rpf7Archive(
                     throw IllegalStateException("Arsip melebihi batas offset 24-bit RPF7 (8 GB).")
                 }
                 writeRaf.seek(alignedEnd)
-                if (headerToWrite != null) {
-                    writeRaf.write(headerToWrite)
-                    writeRaf.write(payloadBytes, 16, payloadBytes.size - 16)
-                } else {
-                    writeRaf.write(payloadBytes)
-                }
+                writeRaf.write(payloadBytes)
                 val endPad = (alignUp(payloadBytes.size.toLong(), BLOCK_SIZE) - payloadBytes.size).toInt()
                 if (endPad > 0) writeRaf.write(ByteArray(endPad))
                 newOffsetBlocks = newBlocksLong.toInt()
@@ -808,7 +798,12 @@ class Rpf7Archive(
 
             if (!entry.isExtendedSize && payloadBytes.size.toLong() <= oldSlotCapacity && entry.byteOffset >= minDataOffset) {
                 writeRaf.seek(entry.byteOffset)
-                writeRaf.write(payloadBytes)
+                if (headerToWrite != null) {
+                    writeRaf.write(headerToWrite)
+                    writeRaf.write(payloadBytes, 16, payloadBytes.size - 16)
+                } else {
+                    writeRaf.write(payloadBytes)
+                }
                 val pad = (oldSlotCapacity - payloadBytes.size).toInt()
                 if (pad > 0) writeRaf.write(ByteArray(pad))
                 newOffsetBlocksRaw = entry.offsetBlocks
@@ -824,7 +819,12 @@ class Rpf7Archive(
                     throw IllegalStateException("Arsip melebihi batas offset RSC7 (4 GB).")
                 }
                 writeRaf.seek(alignedEnd)
-                writeRaf.write(payloadBytes)
+                if (headerToWrite != null) {
+                    writeRaf.write(headerToWrite)
+                    writeRaf.write(payloadBytes, 16, payloadBytes.size - 16)
+                } else {
+                    writeRaf.write(payloadBytes)
+                }
                 val endPad = (alignUp(payloadBytes.size.toLong(), BLOCK_SIZE) - payloadBytes.size).toInt()
                 if (endPad > 0) writeRaf.write(ByteArray(endPad))
                 // Keep bit 23 (0x800000) set for resource entries
