@@ -18,7 +18,7 @@ data class VehicleReplaceReport(
 object VehicleReplacer {
 
     private const val MAX_RSC7_SIZE = 64 * 1024 * 1024
-    private const val MAX_NESTED_RPF_BYTES = 64L * 1024L * 1024L
+    private const val MAX_NESTED_RPF_BYTES = 128L * 1024L * 1024L
     private const val MAGIC_RSC7 = 0x37435352
 
     private fun readMagicLE(bytes: ByteArray): Int {
@@ -231,9 +231,7 @@ object VehicleReplacer {
                     }
 
                     if (nestedMatchedCount > 0) {
-                        tmpFile.inputStream().use { input ->
-                            archive.replaceBinaryFile(nested, input, compress = false)
-                        }
+                        archive.replaceBinaryFromFileStreaming(nested, tmpFile)
                     }
                 } catch (e: Exception) {
                     notes.add("Lewati nested ${nested.name}: ${e.message ?: "error baca"}")
@@ -246,7 +244,7 @@ object VehicleReplacer {
                 notes.add("Sudah auto-scan ${nestedCandidates.size} arsip nested .rpf, belum ada nama .yft/.ytd yang cocok.")
             }
             if (skippedTooLarge > 0) {
-                notes.add("$skippedTooLarge nested .rpf dilewati (>64 MB). Buka file tersebut secara manual untuk replace.")
+                notes.add("$skippedTooLarge nested .rpf dilewati (>128 MB). Buka file tersebut secara manual untuk replace.")
             }
         }
 
