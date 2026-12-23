@@ -60,7 +60,7 @@
                         android:layout_height="wrap_content"
                         android:ellipsize="start"
                         android:singleLine="true"
-                        android:text="RPF7 Archive Browser &amp; Mod Installer v1.6.7"
+                        android:text="RPF7 Archive Browser &amp; Mod Installer v1.6.8"
                         android:textColor="@color/text_secondary"
                         android:textSize="12sp" />
                 </LinearLayout>
@@ -175,7 +175,7 @@
                                 android:layout_height="wrap_content"
                                 android:ellipsize="end"
                                 android:singleLine="true"
-                                android:text="Replace Mobil"
+                                android:text="Replace Mobil &amp; Skin"
                                 android:textColor="#5CE07B"
                                 android:textSize="12.5sp"
                                 android:textStyle="bold" />
@@ -186,7 +186,7 @@
                                 android:layout_marginTop="2dp"
                                 android:ellipsize="end"
                                 android:singleLine="true"
-                                android:text="Auto-detect .ZIP &amp; RPF"
+                                android:text="Auto .yft/.ydd/.ytd/.ymt"
                                 android:textColor="@color/text_secondary"
                                 android:textSize="10.5sp" />
                         </LinearLayout>

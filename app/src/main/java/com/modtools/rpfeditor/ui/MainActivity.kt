@@ -1050,7 +1050,7 @@ class MainActivity : AppCompatActivity() {
             showInfoDialog("Tidak didukung", "Arsip target harus OPEN / NONE (Direct R/W).")
             return
         }
-        setLoading(true, "Auto-detect .ZIP & arsip mobil...")
+        setLoading(true, "Auto-detect .ZIP mobil & skin...")
         lifecycleScope.launch {
             try {
                 val report = withContext(Dispatchers.IO) {
@@ -1062,7 +1062,7 @@ class MainActivity : AppCompatActivity() {
                 renderCurrentFrame()
                 showVehicleReplaceReport(report, archiveFrames.size > 1)
             } catch (e: Exception) {
-                showInfoDialog("Gagal Replace Mobil", e.message ?: "Error tidak dikenal")
+                showInfoDialog("Gagal Replace Mobil & Skin", e.message ?: "Error tidak dikenal")
             } finally {
                 setLoading(false)
             }
@@ -1082,7 +1082,7 @@ class MainActivity : AppCompatActivity() {
                 sb.appendLine("\nAuto-backup asli: ${report.backedUpCount} file disimpan.")
             }
         } else {
-            sb.appendLine("Tidak ada file mobil yang diganti.")
+            sb.appendLine("Tidak ada file mobil/skin yang diganti.")
         }
         if (report.skipped.isNotEmpty()) {
             sb.appendLine("\nDilewati (${report.skipped.size}):")
@@ -1101,7 +1101,7 @@ class MainActivity : AppCompatActivity() {
             sb.appendLine("\nPENTING: Tekan 'Simpan ke Induk' di atas agar perubahan tersimpan ke arsip utama!")
         }
         MaterialAlertDialogBuilder(this)
-            .setTitle("Hasil Replace Mobil")
+            .setTitle("Hasil Replace Mobil & Skin")
             .setMessage(sb.toString().trim())
             .setPositiveButton("OK", null)
             .show()

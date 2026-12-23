@@ -31,8 +31,17 @@ object VehicleReplacer {
 
     private fun isVehicleResourceName(name: String): Boolean {
         val low = name.lowercase(Locale.ROOT)
-        return low.endsWith(".yft") || low.endsWith(".ytd")
+        return low.endsWith(".yft") ||
+            low.endsWith(".ytd") ||
+            low.endsWith(".ydd") ||
+            low.endsWith(".ydr")
     }
+
+    private fun isSkinMetaName(name: String): Boolean =
+        name.lowercase(Locale.ROOT).endsWith(".ymt")
+
+    private fun isSupportedModName(name: String): Boolean =
+        isVehicleResourceName(name) || isSkinMetaName(name)
 
     private fun formatSize(bytes: Long): String = when {
         bytes >= 1024 * 1024 -> String.format(Locale.US, "%.2f MB", bytes / (1024.0 * 1024.0))
@@ -56,7 +65,7 @@ object VehicleReplacer {
                 if (ze.isDirectory) continue
 
                 val fileName = ze.name.substringAfterLast('/').substringAfterLast('\\').trim()
-                if (!isVehicleResourceName(fileName)) continue
+                if (!isSupportedModName(fileName)) continue
 
                 val bytes = zis.readBytes()
                 if (bytes.isEmpty()) {
@@ -67,7 +76,7 @@ object VehicleReplacer {
                     skipped.add("$fileName (${formatSize(bytes.size.toLong())} > batas aman 64 MB)")
                     continue
                 }
-                if (readMagicLE(bytes) != MAGIC_RSC7) {
+                if (!isSkinMetaName(fileName) && readMagicLE(bytes) != MAGIC_RSC7) {
                     skipped.add("$fileName (bukan header RSC7)")
                     continue
                 }
@@ -93,6 +102,27 @@ object VehicleReplacer {
         var backedUpCount = 0
 
         for ((lowName, bytes) in zipFiles) {
+            if (isSkinMetaName(lowName)) {
+                val binEntry = archive.findBinaryByName(lowName) ?: continue
+                matchedKeys.add(lowName)
+
+                val bkFile = File(backupDir, binEntry.name.lowercase(Locale.ROOT))
+                if (!bkFile.exists() || bkFile.length() == 0L) {
+                    runCatching {
+                        val orig = archive.readEntryBytes(binEntry)
+                        if (orig.isNotEmpty()) {
+                            bkFile.writeBytes(orig)
+                            backedUpCount++
+                        }
+                    }
+                }
+
+                val res = archive.replaceBinaryBytes(binEntry, bytes, compress = binEntry.isCompressed)
+                val mode = if (res.inPlace) "IN-PLACE" else "APPEND"
+                replaced.add("${binEntry.name} -> $targetTag (${formatSize(bytes.size.toLong())}, META/$mode)")
+                continue
+            }
+
             val entry = archive.findResourceByName(lowName) ?: continue
             matchedKeys.add(lowName)
 
@@ -152,7 +182,7 @@ object VehicleReplacer {
                 unmatched = emptyList(),
                 backedUpCount = 0,
                 targetArchives = emptyList(),
-                notes = listOf("Tidak ditemukan file .yft / .ytd valid di dalam .ZIP.")
+                notes = listOf("Tidak ditemukan file mobil/skin (.yft/.ydd/.ydr/.ytd/.ymt) valid di dalam .ZIP.")
             )
         }
 
@@ -185,11 +215,25 @@ object VehicleReplacer {
                 .filter { it.name.lowercase(Locale.ROOT).endsWith(".rpf") }
                 .sortedBy {
                     val low = it.name.lowercase(Locale.ROOT)
-                    when {
-                        low == "vehicles.rpf" -> 0
-                        low.contains("vehicle") -> 1
-                        low.contains("vehshare") -> 2
-                        else -> 3
+                    val looksLikeSkin = remaining.keys.any { k ->
+                        k.endsWith(".ydd") || k.endsWith(".ymt")
+                    }
+                    if (looksLikeSkin) {
+                        when {
+                            low.contains("streamedpeds") -> 0
+                            low.contains("componentpeds") -> 1
+                            low.contains("ped") -> 2
+                            low == "vehicles.rpf" -> 4
+                            else -> 3
+                        }
+                    } else {
+                        when {
+                            low == "vehicles.rpf" -> 0
+                            low.contains("vehicle") -> 1
+                            low.contains("vehshare") -> 2
+                            low.contains("ped") -> 3
+                            else -> 4
+                        }
                     }
                 }
 
@@ -241,7 +285,7 @@ object VehicleReplacer {
             }
 
             if (nestedCandidates.isNotEmpty() && allReplaced.isEmpty()) {
-                notes.add("Sudah auto-scan ${nestedCandidates.size} arsip nested .rpf, belum ada nama .yft/.ytd yang cocok.")
+                notes.add("Sudah auto-scan ${nestedCandidates.size} arsip nested .rpf, belum ada nama .yft/.ydd/.ydr/.ytd/.ymt yang cocok.")
             }
             if (skippedTooLarge > 0) {
                 notes.add("$skippedTooLarge nested .rpf dilewati (>128 MB). Buka file tersebut secara manual untuk replace.")
