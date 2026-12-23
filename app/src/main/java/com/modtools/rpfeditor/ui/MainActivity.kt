@@ -64,6 +64,7 @@ class MainActivity : AppCompatActivity() {
     private var pendingReplaceBinary: RpfEntry.BinaryFile? = null
     private var pendingReplaceResource: RpfEntry.ResourceFile? = null
     private var pendingReplaceCompress: Boolean = false
+    private var pendingSkinFolderHint: String? = null
 
     private val currentFrame: ArchiveFrame? get() = archiveFrames.lastOrNull()
     private val archive: Rpf7Archive? get() = currentFrame?.archive
@@ -93,6 +94,16 @@ class MainActivity : AppCompatActivity() {
     ) { uri ->
         if (uri != null) {
             runVehicleReplace(uri)
+        }
+    }
+
+    private val replaceSkinLauncher = registerForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        val hint = pendingSkinFolderHint
+        pendingSkinFolderHint = null
+        if (uri != null) {
+            runSkinReplace(uri, hint)
         }
     }
 
@@ -149,6 +160,14 @@ class MainActivity : AppCompatActivity() {
         binding.btnFixToc.setOnClickListener { performFixToc() }
         binding.btnVisualPreset.setOnClickListener { showVisualPresetDialog() }
         binding.btnReplaceVehicle.setOnClickListener { replaceVehicleLauncher.launch(arrayOf("*/*")) }
+        binding.btnReplaceSkin.setOnClickListener { showSkinFolderChooserAndPickZip() }
+        binding.btnReplaceManualTip.setOnClickListener {
+            showInfoDialog(
+                "Replace File Manual",
+                "Tap langsung file (.ytd / .yft / .xml / .dat / .rpf) di daftar bawah untuk Replace atau Ekstrak satu per satu."
+            )
+        }
+        binding.btnHomeReplaceSkin.setOnClickListener { openAndroidVForSkin() }
 
         binding.etSearch.addTextChangedListener(object : TextWatcher {
             override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
@@ -538,6 +557,8 @@ class MainActivity : AppCompatActivity() {
         binding.btnVisualPreset.visibility = if (hasVisual) View.VISIBLE else View.GONE
         binding.rowToolsSecondary.visibility = if (hasDlc || hasVisual) View.VISIBLE else View.GONE
         binding.btnReplaceVehicle.visibility = View.VISIBLE
+        binding.btnReplaceSkin.visibility = View.VISIBLE
+        binding.btnReplaceManualTip.visibility = View.VISIBLE
         binding.btnConvertX64.visibility = if (arch.findDirectoriesByName("x64").isNotEmpty()) View.VISIBLE else View.GONE
         binding.btnFixToc.visibility = if (arch.hasUnsortedDirectories()) View.VISIBLE else View.GONE
         binding.btnSaveNested.visibility = if (isNested && frame.isDirty) View.VISIBLE else View.GONE
@@ -1050,7 +1071,7 @@ class MainActivity : AppCompatActivity() {
             showInfoDialog("Tidak didukung", "Arsip target harus OPEN / NONE (Direct R/W).")
             return
         }
-        setLoading(true, "Auto-detect .ZIP mobil & skin...")
+        setLoading(true, "Replace Mobil (.yft/.ytd)...")
         lifecycleScope.launch {
             try {
                 val report = withContext(Dispatchers.IO) {
@@ -1062,7 +1083,87 @@ class MainActivity : AppCompatActivity() {
                 renderCurrentFrame()
                 showVehicleReplaceReport(report, archiveFrames.size > 1)
             } catch (e: Exception) {
-                showInfoDialog("Gagal Replace Mobil & Skin", e.message ?: "Error tidak dikenal")
+                showInfoDialog("Gagal Replace Mobil", e.message ?: "Error tidak dikenal")
+            } finally {
+                setLoading(false)
+            }
+        }
+    }
+
+    private fun openAndroidVForSkin() {
+        val gameDir = getPreferredGameDir()
+        val candidates = listOf(
+            File(gameDir, "mods/androidv.rpf"),
+            File(gameDir, "androidv.rpf")
+        )
+        val found = candidates.firstOrNull { it.exists() && it.isFile && it.length() > 16L }
+        if (found != null) {
+            Toast.makeText(
+                this,
+                "Buka models/cdimages/streamedpeds_players.rpf lalu pencet Replace Skin.",
+                Toast.LENGTH_LONG
+            ).show()
+            openArchiveFromFile(found)
+        } else {
+            showInfoDialog(
+                "Replace Skin",
+                "Pilih file androidv.rpf dari folder game, lalu buka models/cdimages/streamedpeds_players.rpf dan pencet Replace Skin."
+            )
+            openRpfLauncher.launch(arrayOf("*/*"))
+        }
+    }
+
+    private fun showSkinFolderChooserAndPickZip() {
+        val frame = currentFrame ?: return
+        if (!frame.archive.canWrite()) {
+            showInfoDialog("Tidak didukung", "Arsip target harus OPEN / NONE (Direct R/W).")
+            return
+        }
+        val labels = arrayOf(
+            "Auto (Baca Path Folder di .ZIP)",
+            "Franklin  (player_one)",
+            "Michael   (player_zero)",
+            "Trevor    (player_two)",
+            "NPC / Custom (Semua Folder)"
+        )
+        val hints = arrayOf<String?>(null, "player_one", "player_zero", "player_two", null)
+        MaterialAlertDialogBuilder(this)
+            .setTitle("Pilih Target Karakter Skin")
+            .setItems(labels) { _, which ->
+                pendingSkinFolderHint = hints[which]
+                replaceSkinLauncher.launch(arrayOf("*/*"))
+            }
+            .setNegativeButton("Batal", null)
+            .show()
+    }
+
+    private fun runSkinReplace(zipUri: Uri, folderHint: String?) {
+        val frame = currentFrame ?: return
+        val arch = frame.archive
+        if (!arch.canWrite()) {
+            showInfoDialog("Tidak didukung", "Arsip target harus OPEN / NONE (Direct R/W).")
+            return
+        }
+        val label = if (folderHint != null) "Replace Skin ($folderHint)..." else "Replace Skin (Path-Aware)..."
+        setLoading(true, label)
+        lifecycleScope.launch {
+            try {
+                val report = withContext(Dispatchers.IO) {
+                    VehicleReplacer.replaceSkinFromZip(
+                        context = this@MainActivity,
+                        archive = arch,
+                        zipUri = zipUri,
+                        archiveLabel = arch.file.name,
+                        folderHint = folderHint
+                    )
+                }
+                if (report.replaced.isNotEmpty() && archiveFrames.size > 1) {
+                    frame.isDirty = true
+                }
+                renderCurrentFrame()
+                showVehicleReplaceReport(report, archiveFrames.size > 1)
+            } catch (e: Exception) {
+                showInfoDialog("Gagal Replace Skin", e.message ?: "Error tidak dikenal")
             } finally {
                 setLoading(false)
             }
@@ -1082,7 +1183,7 @@ class MainActivity : AppCompatActivity() {
                 sb.appendLine("\nAuto-backup asli: ${report.backedUpCount} file disimpan.")
             }
         } else {
-            sb.appendLine("Tidak ada file mobil/skin yang diganti.")
+            sb.appendLine("Tidak ada file yang diganti.")
         }
         if (report.skipped.isNotEmpty()) {
             sb.appendLine("\nDilewati (${report.skipped.size}):")

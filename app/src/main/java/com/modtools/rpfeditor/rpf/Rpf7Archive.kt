@@ -229,6 +229,72 @@ class Rpf7Archive(
         } as? RpfEntry.ResourceFile
     }
 
+    fun findResourcesByName(fileName: String): List<RpfEntry.ResourceFile> {
+        val target = fileName.trim().lowercase()
+        return entries.filterIsInstance<RpfEntry.ResourceFile>()
+            .filter { it.name.lowercase() == target }
+    }
+
+    fun findBinariesByName(fileName: String): List<RpfEntry.BinaryFile> {
+        val target = fileName.trim().lowercase()
+        return entries.filterIsInstance<RpfEntry.BinaryFile>()
+            .filter { it.name.lowercase() == target }
+    }
+
+    /**
+     * Membangun peta index entri -> path relatif lowercase di dalam arsip ini
+     * (mis. "player_zero/head_diff_000_a_whi.ytd").
+     */
+    fun buildEntryPathMap(): Map<Int, String> {
+        val map = HashMap<Int, String>(entries.size)
+        val rootDir = getRootDirectory() ?: return map
+        fun walk(dir: RpfEntry.Directory, prefix: String) {
+            val start = dir.entriesIndex
+            val end = (start + dir.entriesCount).coerceAtMost(entries.size)
+            if (start < 0 || start >= entries.size || end <= start) return
+            for (i in start until end) {
+                val child = entries[i]
+                val childPath = if (prefix.isEmpty()) child.name.lowercase() else "$prefix/${child.name.lowercase()}"
+                map[child.index] = childPath
+                if (child is RpfEntry.Directory && child.index != dir.index) {
+                    walk(child, childPath)
+                }
+            }
+        }
+        walk(rootDir, "")
+        return map
+    }
+
+    fun findResourceByNameInFolder(
+        fileName: String,
+        folderHint: String,
+        pathMap: Map<Int, String> = buildEntryPathMap()
+    ): RpfEntry.ResourceFile? {
+        val targetName = fileName.trim().lowercase()
+        val hint = folderHint.trim().trim('/').lowercase()
+        if (hint.isEmpty()) return findResourceByName(fileName)
+        return entries.filterIsInstance<RpfEntry.ResourceFile>().firstOrNull { entry ->
+            if (entry.name.lowercase() != targetName) return@firstOrNull false
+            val rel = pathMap[entry.index] ?: return@firstOrNull false
+            rel == "$hint/$targetName" || rel.endsWith("/$hint/$targetName") || rel.contains("/$hint/") || rel.startsWith("$hint/")
+        }
+    }
+
+    fun findBinaryByNameInFolder(
+        fileName: String,
+        folderHint: String,
+        pathMap: Map<Int, String> = buildEntryPathMap()
+    ): RpfEntry.BinaryFile? {
+        val targetName = fileName.trim().lowercase()
+        val hint = folderHint.trim().trim('/').lowercase()
+        if (hint.isEmpty()) return findBinaryByName(fileName)
+        return entries.filterIsInstance<RpfEntry.BinaryFile>().firstOrNull { entry ->
+            if (entry.name.lowercase() != targetName) return@firstOrNull false
+            val rel = pathMap[entry.index] ?: return@firstOrNull false
+            rel == "$hint/$targetName" || rel.endsWith("/$hint/$targetName") || rel.contains("/$hint/") || rel.startsWith("$hint/")
+        }
+    }
+
     fun hasVehicleResources(): Boolean {
         return entries.any {
             it is RpfEntry.ResourceFile && it.name.lowercase().endsWith(".yft")

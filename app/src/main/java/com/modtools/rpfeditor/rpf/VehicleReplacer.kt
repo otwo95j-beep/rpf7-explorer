@@ -15,6 +15,14 @@ data class VehicleReplaceReport(
     val notes: List<String> = emptyList()
 )
 
+private data class ZipModItem(
+    val zipPathLower: String,
+    val fileName: String,
+    val fileNameLower: String,
+    val folderHintFromPath: String?,
+    val bytes: ByteArray
+)
+
 object VehicleReplacer {
 
     private const val MAX_RSC7_SIZE = 64 * 1024 * 1024
@@ -29,7 +37,7 @@ object VehicleReplacer {
             ((bytes[3].toInt() and 0xFF) shl 24)
     }
 
-    private fun isVehicleResourceName(name: String): Boolean {
+    private fun isResourceName(name: String): Boolean {
         val low = name.lowercase(Locale.ROOT)
         return low.endsWith(".yft") ||
             low.endsWith(".ytd") ||
@@ -41,7 +49,7 @@ object VehicleReplacer {
         name.lowercase(Locale.ROOT).endsWith(".ymt")
 
     private fun isSupportedModName(name: String): Boolean =
-        isVehicleResourceName(name) || isSkinMetaName(name)
+        isResourceName(name) || isSkinMetaName(name)
 
     private fun formatSize(bytes: Long): String = when {
         bytes >= 1024 * 1024 -> String.format(Locale.US, "%.2f MB", bytes / (1024.0 * 1024.0))
@@ -49,11 +57,28 @@ object VehicleReplacer {
         else -> "$bytes B"
     }
 
-    private fun loadVehicleEntriesFromZip(
+    private fun extractFolderHint(normalizedZipPath: String): String? {
+        val parts = normalizedZipPath.split('/').filter { it.isNotBlank() }
+        if (parts.size < 2) return null
+        val parentDir = parts[parts.size - 2].lowercase(Locale.ROOT)
+        if (parentDir in setOf("player_zero", "player_one", "player_two")) return parentDir
+        if (parentDir.startsWith("ig_") || parentDir.startsWith("cs_") || parentDir.startsWith("a_") ||
+            parentDir.startsWith("g_") || parentDir.startsWith("s_") || parentDir.startsWith("u_") ||
+            parentDir.startsWith("mp_")
+        ) {
+            return parentDir
+        }
+        // Cek apakah ada segment player_zero / player_one / player_two lebih di atas
+        return parts.dropLast(1).lastOrNull {
+            it in setOf("player_zero", "player_one", "player_two")
+        }
+    }
+
+    private fun loadModItemsFromZip(
         context: Context,
         zipUri: Uri
-    ): Pair<Map<String, ByteArray>, List<String>> {
-        val valid = linkedMapOf<String, ByteArray>()
+    ): Pair<List<ZipModItem>, List<String>> {
+        val valid = mutableListOf<ZipModItem>()
         val skipped = mutableListOf<String>()
 
         val stream = context.contentResolver.openInputStream(zipUri)
@@ -64,7 +89,8 @@ object VehicleReplacer {
                 val ze = zis.nextEntry ?: break
                 if (ze.isDirectory) continue
 
-                val fileName = ze.name.substringAfterLast('/').substringAfterLast('\\').trim()
+                val normPath = ze.name.replace('\\', '/').trimStart('/').trim()
+                val fileName = normPath.substringAfterLast('/').trim()
                 if (!isSupportedModName(fileName)) continue
 
                 val bytes = zis.readBytes()
@@ -80,33 +106,72 @@ object VehicleReplacer {
                     skipped.add("$fileName (bukan header RSC7)")
                     continue
                 }
-                valid[fileName.lowercase(Locale.ROOT)] = bytes
+                val zipPathLow = normPath.lowercase(Locale.ROOT)
+                valid.add(
+                    ZipModItem(
+                        zipPathLower = zipPathLow,
+                        fileName = fileName,
+                        fileNameLower = fileName.lowercase(Locale.ROOT),
+                        folderHintFromPath = extractFolderHint(zipPathLow),
+                        bytes = bytes
+                    )
+                )
             }
         }
         return valid to skipped
     }
 
-    private fun applyMapToArchive(
+    private fun backupKeyName(entryName: String, folderTag: String?): String {
+        val cleanName = entryName.lowercase(Locale.ROOT)
+        return if (!folderTag.isNullOrBlank()) {
+            "${folderTag.lowercase(Locale.ROOT)}__${cleanName}"
+        } else {
+            cleanName
+        }
+    }
+
+    private fun applyItemsToArchive(
         context: Context,
         archive: Rpf7Archive,
-        zipFiles: Map<String, ByteArray>,
+        items: List<ZipModItem>,
         backupFolderName: String,
-        targetTag: String
+        targetTag: String,
+        explicitFolderHint: String?,
+        notes: MutableList<String>
     ): Triple<List<String>, Set<String>, Int> {
         val safeLabel = backupFolderName.replace(Regex("[^A-Za-z0-9._-]"), "_")
         val backupDir = File(context.filesDir, "vehicle_backups/$safeLabel")
         if (!backupDir.exists()) backupDir.mkdirs()
 
+        val pathMap = archive.buildEntryPathMap()
         val replaced = mutableListOf<String>()
         val matchedKeys = mutableSetOf<String>()
         var backedUpCount = 0
 
-        for ((lowName, bytes) in zipFiles) {
-            if (isSkinMetaName(lowName)) {
-                val binEntry = archive.findBinaryByName(lowName) ?: continue
-                matchedKeys.add(lowName)
+        for (item in items) {
+            val effectiveHint = explicitFolderHint?.takeIf { it.isNotBlank() } ?: item.folderHintFromPath
+            val displayHint = effectiveHint?.let { "$it/" }.orEmpty()
 
-                val bkFile = File(backupDir, binEntry.name.lowercase(Locale.ROOT))
+            if (isSkinMetaName(item.fileNameLower)) {
+                val binEntry: RpfEntry.BinaryFile? = when {
+                    !effectiveHint.isNullOrBlank() ->
+                        archive.findBinaryByNameInFolder(item.fileNameLower, effectiveHint, pathMap)
+                    else -> {
+                        val allMatches = archive.findBinariesByName(item.fileNameLower)
+                        when {
+                            allMatches.size == 1 -> allMatches.first()
+                            allMatches.size > 1 -> {
+                                notes.add("Dilewati ${item.fileName}: nama kembar di ${allMatches.size} folder (pilih karakter/folder manual).")
+                                null
+                            }
+                            else -> null
+                        }
+                    }
+                }
+                if (binEntry == null) continue
+
+                matchedKeys.add(item.zipPathLower)
+                val bkFile = File(backupDir, backupKeyName(binEntry.name, effectiveHint))
                 if (!bkFile.exists() || bkFile.length() == 0L) {
                     runCatching {
                         val orig = archive.readEntryBytes(binEntry)
@@ -117,17 +182,33 @@ object VehicleReplacer {
                     }
                 }
 
-                val res = archive.replaceBinaryBytes(binEntry, bytes, compress = binEntry.isCompressed)
+                val res = archive.replaceBinaryBytes(binEntry, item.bytes, compress = binEntry.isCompressed)
                 val mode = if (res.inPlace) "IN-PLACE" else "APPEND"
-                replaced.add("${binEntry.name} -> $targetTag (${formatSize(bytes.size.toLong())}, META/$mode)")
+                val relPath = pathMap[binEntry.index] ?: "$displayHint${binEntry.name}"
+                replaced.add("$relPath -> $targetTag (${formatSize(item.bytes.size.toLong())}, META/$mode)")
                 continue
             }
 
-            val entry = archive.findResourceByName(lowName) ?: continue
-            matchedKeys.add(lowName)
+            val entry: RpfEntry.ResourceFile? = when {
+                !effectiveHint.isNullOrBlank() ->
+                    archive.findResourceByNameInFolder(item.fileNameLower, effectiveHint, pathMap)
+                else -> {
+                    val allMatches = archive.findResourcesByName(item.fileNameLower)
+                    when {
+                        allMatches.size == 1 -> allMatches.first()
+                        allMatches.size > 1 -> {
+                            notes.add("Dilewati ${item.fileName}: nama kembar di ${allMatches.size} folder (pilih karakter/folder manual).")
+                            null
+                        }
+                        else -> null
+                    }
+                }
+            }
+            if (entry == null) continue
 
-            // Auto-backup file asli sekali saja sebelum ditimpa
-            val bkFile = File(backupDir, entry.name.lowercase(Locale.ROOT))
+            matchedKeys.add(item.zipPathLower)
+
+            val bkFile = File(backupDir, backupKeyName(entry.name, effectiveHint))
             if (!bkFile.exists() || bkFile.length() == 0L) {
                 if (!entry.isExtendedSize) {
                     runCatching {
@@ -140,12 +221,13 @@ object VehicleReplacer {
                 }
             }
 
-            val res = archive.replaceResourceBytes(entry, bytes)
+            val res = archive.replaceResourceBytes(entry, item.bytes)
             val mode = buildString {
                 append(if (res.inPlace) "IN-PLACE" else "APPEND")
-                if (bytes.size >= 0xFFFFFF) append(", EXT>16MB")
+                if (item.bytes.size >= 0xFFFFFF) append(", EXT>16MB")
             }
-            replaced.add("${entry.name} -> $targetTag (${formatSize(bytes.size.toLong())}, $mode)")
+            val relPath = pathMap[entry.index] ?: "$displayHint${entry.name}"
+            replaced.add("$relPath -> $targetTag (${formatSize(item.bytes.size.toLong())}, $mode)")
         }
 
         return Triple(replaced, matchedKeys, backedUpCount)
@@ -156,26 +238,30 @@ object VehicleReplacer {
         archive: Rpf7Archive,
         zipUri: Uri,
         archiveLabel: String
-    ): VehicleReplaceReport = autoDetectAndReplaceFromZip(context, archive, zipUri, archiveLabel)
+    ): VehicleReplaceReport = autoDetectAndReplaceFromZip(context, archive, zipUri, archiveLabel, isSkinMode = false, folderHint = null)
 
-    /**
-     * Auto-detect file mobil (.yft/.ytd) dari dalam .ZIP:
-     * 1) Jika arsip yang terbuka langsung berisi .yft/.ytd yang cocok -> replace langsung.
-     * 2) Jika tidak ketemu di level utama (mis. root update.rpf / dlc.rpf), otomatis scan
-     *    nested .rpf di dalamnya (prioritas: vehicles.rpf, vehshare.rpf, lalu lainnya).
-     */
+    fun replaceSkinFromZip(
+        context: Context,
+        archive: Rpf7Archive,
+        zipUri: Uri,
+        archiveLabel: String,
+        folderHint: String? = null
+    ): VehicleReplaceReport = autoDetectAndReplaceFromZip(context, archive, zipUri, archiveLabel, isSkinMode = true, folderHint = folderHint)
+
     fun autoDetectAndReplaceFromZip(
         context: Context,
         archive: Rpf7Archive,
         zipUri: Uri,
-        archiveLabel: String
+        archiveLabel: String,
+        isSkinMode: Boolean = false,
+        folderHint: String? = null
     ): VehicleReplaceReport {
         if (!archive.canWrite()) {
             throw IllegalStateException("Arsip target harus bertipe OPEN / NONE (Direct R/W).")
         }
 
-        val (zipFiles, skipped) = loadVehicleEntriesFromZip(context, zipUri)
-        if (zipFiles.isEmpty()) {
+        val (zipItems, skipped) = loadModItemsFromZip(context, zipUri)
+        if (zipItems.isEmpty()) {
             return VehicleReplaceReport(
                 replaced = emptyList(),
                 skipped = skipped,
@@ -192,13 +278,19 @@ object VehicleReplacer {
         val notes = mutableListOf<String>()
         var totalBackup = 0
 
-        // Langkah 1: Coba replace langsung di arsip yang sedang terbuka
-        val (directReplaced, directMatched, directBackup) = applyMapToArchive(
+        if (!folderHint.isNullOrBlank()) {
+            notes.add("Filter folder aktif: $folderHint/")
+        }
+
+        // Langkah 1: Replace langsung di arsip yang sedang terbuka
+        val (directReplaced, directMatched, directBackup) = applyItemsToArchive(
             context = context,
             archive = archive,
-            zipFiles = zipFiles,
+            items = zipItems,
             backupFolderName = archiveLabel,
-            targetTag = archiveLabel
+            targetTag = archiveLabel,
+            explicitFolderHint = folderHint,
+            notes = notes
         )
         if (directReplaced.isNotEmpty()) {
             allReplaced.addAll(directReplaced)
@@ -208,15 +300,16 @@ object VehicleReplacer {
         }
 
         // Langkah 2: Jika masih ada file yang belum cocok, auto-scan nested .rpf di dalamnya
-        val remaining = zipFiles.filterKeys { it !in matchedKeys }
+        val remaining = zipItems.filter { it.zipPathLower !in matchedKeys }
         if (remaining.isNotEmpty()) {
             val nestedCandidates = archive.searchAll(".rpf")
                 .filterIsInstance<RpfEntry.BinaryFile>()
                 .filter { it.name.lowercase(Locale.ROOT).endsWith(".rpf") }
                 .sortedBy {
                     val low = it.name.lowercase(Locale.ROOT)
-                    val looksLikeSkin = remaining.keys.any { k ->
-                        k.endsWith(".ydd") || k.endsWith(".ymt")
+                    val looksLikeSkin = isSkinMode || remaining.any { item ->
+                        item.fileNameLower.endsWith(".ydd") || item.fileNameLower.endsWith(".ymt") ||
+                            item.folderHintFromPath != null
                     }
                     if (looksLikeSkin) {
                         when {
@@ -239,7 +332,7 @@ object VehicleReplacer {
 
             var skippedTooLarge = 0
             for (nested in nestedCandidates) {
-                val pending = zipFiles.filterKeys { it !in matchedKeys }
+                val pending = zipItems.filter { it.zipPathLower !in matchedKeys }
                 if (pending.isEmpty()) break
 
                 val approxSize = maxOf(nested.uncompressedSize, nested.storedSize)
@@ -258,12 +351,14 @@ object VehicleReplacer {
                     var nestedMatchedCount = 0
                     Rpf7Archive(tmpFile).use { nestedArch ->
                         if (!nestedArch.canReadToc || !nestedArch.canWrite()) return@use
-                        val (rep, mat, bak) = applyMapToArchive(
+                        val (rep, mat, bak) = applyItemsToArchive(
                             context = context,
                             archive = nestedArch,
-                            zipFiles = pending,
+                            items = pending,
                             backupFolderName = "${archiveLabel}_${nested.name}",
-                            targetTag = nested.name
+                            targetTag = nested.name,
+                            explicitFolderHint = folderHint,
+                            notes = notes
                         )
                         if (rep.isNotEmpty()) {
                             nestedMatchedCount = rep.size
@@ -285,21 +380,26 @@ object VehicleReplacer {
             }
 
             if (nestedCandidates.isNotEmpty() && allReplaced.isEmpty()) {
-                notes.add("Sudah auto-scan ${nestedCandidates.size} arsip nested .rpf, belum ada nama .yft/.ydd/.ydr/.ytd/.ymt yang cocok.")
+                notes.add("Sudah auto-scan ${nestedCandidates.size} arsip nested .rpf, belum ada file yang cocok.")
             }
             if (skippedTooLarge > 0) {
-                notes.add("$skippedTooLarge nested .rpf dilewati (>128 MB). Buka file tersebut secara manual untuk replace.")
+                notes.add("$skippedTooLarge nested .rpf dilewati (>128 MB). Buka manual (mis. streamedpeds_players.rpf) lalu pencet Replace Skin.")
             }
         }
 
-        val unmatched = zipFiles.keys.filter { it !in matchedKeys }.sorted()
+        val unmatched = zipItems
+            .filter { it.zipPathLower !in matchedKeys }
+            .map { if (it.folderHintFromPath != null) "${it.folderHintFromPath}/${it.fileName}" else it.fileName }
+            .distinct()
+            .sorted()
+
         return VehicleReplaceReport(
             replaced = allReplaced,
             skipped = skipped,
             unmatched = unmatched,
             backedUpCount = totalBackup,
             targetArchives = targetArchives,
-            notes = notes
+            notes = notes.distinct()
         )
     }
 }

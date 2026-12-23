@@ -11,8 +11,8 @@ android {
         applicationId = "com.modtools.rpfeditor"
         minSdk = 26
         targetSdk = 34
-        versionCode = 19
-        versionName = "1.6.8"
+        versionCode = 20
+        versionName = "1.6.9"
     }
 
     buildTypes {
