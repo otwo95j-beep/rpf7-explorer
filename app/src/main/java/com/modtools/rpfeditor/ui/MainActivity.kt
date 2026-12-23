@@ -1,6 +1,7 @@
 package com.modtools.rpfeditor.ui
 
 import android.content.Intent
+import android.graphics.Color
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -11,6 +12,8 @@ import android.text.Editable
 import android.text.TextWatcher
 import android.view.View
 import android.widget.EditText
+import android.widget.LinearLayout
+import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.OnBackPressedCallback
 import androidx.activity.result.contract.ActivityResultContracts
@@ -18,6 +21,7 @@ import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.lifecycle.lifecycleScope
 import androidx.recyclerview.widget.LinearLayoutManager
+import com.google.android.material.card.MaterialCardView
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.modtools.rpfeditor.R
 import com.modtools.rpfeditor.databinding.ActivityMainBinding
@@ -163,11 +167,190 @@ class MainActivity : AppCompatActivity() {
         updateStorageButton()
     }
 
+    private fun hasAllFilesAccess(): Boolean =
+        Build.VERSION.SDK_INT < Build.VERSION_CODES.R || Environment.isExternalStorageManager()
+
     private fun updateStorageButton() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && !Environment.isExternalStorageManager()) {
+        if (!hasAllFilesAccess()) {
             binding.btnGrantStorage.visibility = View.VISIBLE
+            binding.layoutDetectedSection.visibility = View.GONE
+            binding.tvEmptyTitle.text = getString(R.string.empty_state_title)
+            binding.tvEmptyDesc.text = "Izinkan Akses Semua File agar RPF7 Explorer otomatis mendeteksi update.rpf, androide.rpf, dan semua DLC."
         } else {
             binding.btnGrantStorage.visibility = View.GONE
+            if (currentFrame == null) {
+                scanAndRenderDetectedArchives()
+            }
+        }
+    }
+
+    private data class DetectedRpf(val file: File, val tag: String, val subPath: String, val priority: Int)
+
+    private fun scanAndRenderDetectedArchives() {
+        lifecycleScope.launch {
+            val found = withContext(Dispatchers.IO) {
+                val results = mutableListOf<DetectedRpf>()
+                val rootExt = Environment.getExternalStorageDirectory()
+                val gameDir = File(rootExt, "Android/data/com.thegwchr.fuzzy/files/game")
+                if (!gameDir.exists() || !gameDir.isDirectory) return@withContext results
+
+                fun addIfFile(f: File, tag: String, prio: Int) {
+                    if (f.exists() && f.isFile && f.length() > 16L) {
+                        val rel = f.absolutePath.removePrefix(gameDir.absolutePath).trimStart('/')
+                        if (results.none { it.file.absolutePath == f.absolutePath }) {
+                            results.add(DetectedRpf(f, tag, rel, prio))
+                        }
+                    }
+                }
+
+                // Prioritas utama (live game, bukan backup)
+                addIfFile(File(gameDir, "mods/update/update.rpf"), "MODS • Update / Grafik", 0)
+                addIfFile(File(gameDir, "update/update.rpf"), "Update / Grafik", 1)
+                addIfFile(File(gameDir, "androide.rpf"), "Base Mobil (vehicles.rpf)", 2)
+
+                // DLC packs yang sering dipakai
+                val dlcDirs = listOf(
+                    File(gameDir, "update/android/dlcpacks"),
+                    File(gameDir, "update/x64/dlcpacks"),
+                    File(gameDir, "mods/update/android/dlcpacks"),
+                    File(gameDir, "mods/update/x64/dlcpacks")
+                )
+                for (d in dlcDirs) {
+                    if (!d.exists() || !d.isDirectory) continue
+                    d.listFiles()?.forEach { sub ->
+                        if (sub.isDirectory) {
+                            val dlcRpf = File(sub, "dlc.rpf")
+                            val prio = when (sub.name.lowercase()) {
+                                "mpluxe2" -> 3
+                                "mpchristmas2" -> 4
+                                else -> 10
+                            }
+                            val label = when (sub.name.lowercase()) {
+                                "mpluxe2" -> "DLC • T20 (mpluxe2)"
+                                "mpchristmas2" -> "DLC • Jester2 (mpchristmas2)"
+                                else -> "DLC • ${sub.name}"
+                            }
+                            addIfFile(dlcRpf, label, prio)
+                        }
+                    }
+                }
+
+                // Arsip android*.rpf lainnya
+                gameDir.listFiles()?.forEach { f ->
+                    if (f.isFile && f.name.lowercase().endsWith(".rpf") && f.name.lowercase().startsWith("android")) {
+                        val prio = if (f.name.equals("androide.rpf", ignoreCase = true)) 2 else 20
+                        addIfFile(f, "Game Archive", prio)
+                    }
+                }
+
+                results.sortedWith(compareBy({ it.priority }, { it.tag.lowercase() }))
+            }
+
+            if (found.isEmpty()) {
+                binding.layoutDetectedSection.visibility = View.GONE
+                binding.tvEmptyTitle.text = getString(R.string.empty_state_title)
+                binding.tvEmptyDesc.text = getString(R.string.empty_state_desc)
+                return@launch
+            }
+
+            binding.tvEmptyTitle.text = "Siap Modding"
+            binding.tvEmptyDesc.text = "Pilih arsip GTA V yang terdeteksi otomatis di bawah:"
+            binding.layoutDetectedSection.visibility = View.VISIBLE
+            binding.tvDetectedHeader.text = "Arsip Game Terdeteksi (${found.size}) — 1-Tap Buka"
+            val container = binding.containerDetectedRpfs
+            container.removeAllViews()
+
+            val density = resources.displayMetrics.density
+            val dp = { v: Int -> (v * density).toInt() }
+
+            // Tampilkan maksimal 16 kartu teratas agar tetap ringan
+            found.take(16).forEach { item ->
+                val isPrimary = item.priority <= 4
+                val card = MaterialCardView(this@MainActivity).apply {
+                    radius = 12f * density
+                    cardElevation = 0f
+                    strokeWidth = dp(1)
+                    setCardBackgroundColor(Color.parseColor(if (isPrimary) "#14211D" else "#151B24"))
+                    strokeColor = Color.parseColor(if (isPrimary) "#2E7D4E" else "#2A3442")
+                    isClickable = true
+                    isFocusable = true
+                    layoutParams = LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.MATCH_PARENT,
+                        LinearLayout.LayoutParams.WRAP_CONTENT
+                    ).apply { bottomMargin = dp(8) }
+                    setOnClickListener { openArchiveFromFile(item.file) }
+                }
+
+                val row = LinearLayout(this@MainActivity).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = android.view.Gravity.CENTER_VERTICAL
+                    setPadding(dp(12), dp(10), dp(12), dp(10))
+                }
+
+                val col = LinearLayout(this@MainActivity).apply {
+                    orientation = LinearLayout.VERTICAL
+                    layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+                }
+
+                val tvName = TextView(this@MainActivity).apply {
+                    text = item.tag
+                    setTextColor(Color.parseColor(if (isPrimary) "#5CE07B" else "#E6EDF3"))
+                    textSize = 13f
+                    setTypeface(null, android.graphics.Typeface.BOLD)
+                    isSingleLine = true
+                }
+                val tvPath = TextView(this@MainActivity).apply {
+                    text = item.subPath
+                    setTextColor(Color.parseColor("#8B949E"))
+                    textSize = 10.5f
+                    isSingleLine = true
+                    ellipsize = android.text.TextUtils.TruncateAt.START
+                }
+                col.addView(tvName)
+                col.addView(tvPath)
+
+                val tvSize = TextView(this@MainActivity).apply {
+                    text = RpfEntryAdapter.formatBytes(item.file.length())
+                    setTextColor(Color.parseColor("#C9D1D9"))
+                    textSize = 11f
+                    setPadding(dp(8), 0, 0, 0)
+                }
+
+                row.addView(col)
+                row.addView(tvSize)
+                card.addView(row)
+                container.addView(card)
+            }
+        }
+    }
+
+    private fun openArchiveFromFile(resolvedFile: File) {
+        setLoading(true, "Membuka ${resolvedFile.name}...")
+        lifecycleScope.launch {
+            try {
+                val isDirectFile = resolvedFile.absolutePath.startsWith(
+                    Environment.getExternalStorageDirectory().absolutePath
+                )
+                val key = RpfKeyManager.loadAesKey(this@MainActivity)
+                val newArchive = withContext(Dispatchers.IO) { Rpf7Archive(resolvedFile, key) }
+
+                closeAllFrames()
+                val stack = ArrayDeque<RpfEntry.Directory>()
+                newArchive.getRootDirectory()?.let { stack.addLast(it) }
+                archiveFrames.addLast(
+                    ArchiveFrame(
+                        archive = newArchive,
+                        displayName = resolvedFile.name,
+                        isDirectFile = isDirectFile,
+                        dirStack = stack
+                    )
+                )
+                renderCurrentFrame()
+            } catch (e: Exception) {
+                showInfoDialog("Gagal membuka .RPF", e.message ?: e.toString())
+            } finally {
+                setLoading(false)
+            }
         }
     }
 
