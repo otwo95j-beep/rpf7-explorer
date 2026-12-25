@@ -1078,17 +1078,9 @@ class MainActivity : AppCompatActivity() {
         val hits = result.hits
         if (hits.isEmpty()) {
             val detail = buildString {
-                append("Tidak ditemukan '$label'.
-
-")
-                append("File dicari:
-${targets.joinToString(", ")}
-
-")
-                append("Folder game:
-${result.gameDirPath}
-
-")
+                append("Tidak ditemukan '$label'.\n\n")
+                append("File dicari:\n${targets.joinToString(", ")}\n\n")
+                append("Folder game:\n${result.gameDirPath}\n\n")
                 append("Arsip ditemukan: ${result.totalCandidates} • Terbaca: ${result.scannedArchives}")
                 if (result.skippedLocked > 0) append(" • Terkunci/skip: ${result.skippedLocked}")
             }
