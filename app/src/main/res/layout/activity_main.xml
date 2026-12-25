@@ -60,7 +60,7 @@
                         android:layout_height="wrap_content"
                         android:ellipsize="start"
                         android:singleLine="true"
-                        android:text="RPF7 Archive Browser &amp; Mod Installer v1.6.11"
+                        android:text="RPF7 Archive Browser &amp; Mod Installer v1.6.12"
                         android:textColor="@color/text_secondary"
                         android:textSize="12sp" />
                 </LinearLayout>
@@ -577,11 +577,52 @@
                             android:orientation="vertical" />
                     </LinearLayout>
 
+                    <!-- Quick Action: Install .OIV / .ZIP (auto buka update.rpf) -->
+                    <com.google.android.material.card.MaterialCardView
+                        android:id="@+id/btnHomeInstallOiv"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="14dp"
+                        android:clickable="true"
+                        android:focusable="true"
+                        android:foreground="?attr/selectableItemBackground"
+                        app:cardBackgroundColor="#171E2C"
+                        app:cardCornerRadius="12dp"
+                        app:cardElevation="0dp"
+                        app:strokeColor="#3B5B92"
+                        app:strokeWidth="1dp">
+
+                        <LinearLayout
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:gravity="center_vertical"
+                            android:orientation="vertical"
+                            android:paddingHorizontal="14dp"
+                            android:paddingVertical="12dp">
+
+                            <TextView
+                                android:layout_width="wrap_content"
+                                android:layout_height="wrap_content"
+                                android:text="Install .OIV / .ZIP"
+                                android:textColor="#9BC2FF"
+                                android:textSize="13.5sp"
+                                android:textStyle="bold" />
+
+                            <TextView
+                                android:layout_width="wrap_content"
+                                android:layout_height="wrap_content"
+                                android:layout_marginTop="2dp"
+                                android:text="Auto buka update.rpf • aman &amp; anti crash"
+                                android:textColor="@color/text_secondary"
+                                android:textSize="11sp" />
+                        </LinearLayout>
+                    </com.google.android.material.card.MaterialCardView>
+
                     <!-- Separated Quick Actions: Mobil | Skin | Replace | AES Key -->
                     <LinearLayout
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
-                        android:layout_marginTop="14dp"
+                        android:layout_marginTop="8dp"
                         android:orientation="horizontal">
 
                         <com.google.android.material.card.MaterialCardView

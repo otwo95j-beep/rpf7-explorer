@@ -168,6 +168,7 @@ class MainActivity : AppCompatActivity() {
             )
         }
         binding.btnHomeReplaceSkin.setOnClickListener { openAndroidVForSkin() }
+        binding.btnHomeInstallOiv.setOnClickListener { openUpdateRpfForOiv() }
 
         binding.etSearch.addTextChangedListener(object : TextWatcher {
             override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
@@ -352,7 +353,7 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun openArchiveFromFile(resolvedFile: File) {
+    private fun openArchiveFromFile(resolvedFile: File, onOpened: (() -> Unit)? = null) {
         setLoading(true, "Membuka ${resolvedFile.name}...")
         lifecycleScope.launch {
             try {
@@ -374,6 +375,7 @@ class MainActivity : AppCompatActivity() {
                     )
                 )
                 renderCurrentFrame()
+                onOpened?.invoke()
             } catch (e: Exception) {
                 showInfoDialog("Gagal membuka .RPF", e.message ?: e.toString())
             } finally {
@@ -641,7 +643,7 @@ class MainActivity : AppCompatActivity() {
         binding.tvBanner.visibility = View.GONE
         binding.btnBackDir.visibility = View.GONE
         binding.tvTitle.text = getString(R.string.app_name)
-        binding.tvSubtitle.text = "RPF7 Archive Browser & Mod Installer v1.6.11"
+        binding.tvSubtitle.text = "RPF7 Archive Browser & Mod Installer v1.6.12"
         binding.layoutEmpty.visibility = View.VISIBLE
         updateStorageButton()
     }
@@ -1115,6 +1117,33 @@ class MainActivity : AppCompatActivity() {
             } finally {
                 setLoading(false)
             }
+        }
+    }
+
+    private fun openUpdateRpfForOiv() {
+        val gameDir = getPreferredGameDir()
+        val candidates = listOf(
+            File(gameDir, "mods/update/update.rpf"),
+            File(gameDir, "update/update.rpf")
+        )
+        val found = candidates.firstOrNull { it.exists() && it.isFile && it.length() > 16L }
+        if (found != null) {
+            Toast.makeText(
+                this,
+                "Membuka ${found.name} — pilih file .OIV / .ZIP mod.",
+                Toast.LENGTH_SHORT
+            ).show()
+            openArchiveFromFile(found) {
+                if (archive?.canWrite() == true) {
+                    installModLauncher.launch(arrayOf("*/*"))
+                }
+            }
+        } else {
+            showInfoDialog(
+                "Install .OIV / .ZIP",
+                "Pilih file update.rpf (utamakan di folder mods/update/update.rpf) atau atur lokasi folder game terlebih dahulu lewat Replace Mobil → Ubah Folder Game."
+            )
+            openRpfLauncher.launch(arrayOf("*/*"))
         }
     }
 
