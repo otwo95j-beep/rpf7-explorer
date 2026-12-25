@@ -27,6 +27,7 @@ import com.modtools.rpfeditor.R
 import com.modtools.rpfeditor.databinding.ActivityMainBinding
 import com.modtools.rpfeditor.rpf.ModPackageInstaller
 import com.modtools.rpfeditor.rpf.PatchdayHit
+import com.modtools.rpfeditor.rpf.PatchdayScanResult
 import com.modtools.rpfeditor.rpf.PatchdayVehicleScanner
 import com.modtools.rpfeditor.rpf.Rpf7Archive
 import com.modtools.rpfeditor.rpf.RpfEncryption
@@ -643,7 +644,7 @@ class MainActivity : AppCompatActivity() {
         binding.tvBanner.visibility = View.GONE
         binding.btnBackDir.visibility = View.GONE
         binding.tvTitle.text = getString(R.string.app_name)
-        binding.tvSubtitle.text = "RPF7 Archive Browser & Mod Installer v1.6.13"
+        binding.tvSubtitle.text = "RPF7 Archive Browser & Mod Installer v1.6.15"
         binding.layoutEmpty.visibility = View.VISIBLE
         updateStorageButton()
     }
@@ -918,6 +919,8 @@ class MainActivity : AppCompatActivity() {
         }
         val rootExt = Environment.getExternalStorageDirectory()
         val candidates = listOf(
+            File(rootExt, "GTA V Reshade/com.thegwchr.fuzzy.rs/files/game"),
+            File(rootExt, "GTA V PORT BECKUP/GTA V/com.thegwchr.fuzzy/files/game"),
             File(rootExt, "Android/data/com.thegwchr.fuzzy/files/game"),
             File(rootExt, "GTA V PORT BECKUP"),
             File(rootExt, "GTA V"),
@@ -1057,13 +1060,13 @@ class MainActivity : AppCompatActivity() {
         lifecycleScope.launch {
             try {
                 val key = RpfKeyManager.loadAesKey(this@MainActivity)
-                val hits = withContext(Dispatchers.IO) {
+                val result = withContext(Dispatchers.IO) {
                     PatchdayVehicleScanner.scan(this@MainActivity, gameDir, targets, key) { msg ->
                         runOnUiThread { binding.tvLoadingText.text = msg }
                     }
                 }
                 setLoading(false)
-                showPatchdayResultsDialog(label, hits)
+                showPatchdayResultsDialog(label, targets, result)
             } catch (e: Exception) {
                 setLoading(false)
                 showInfoDialog("Gagal Memindai", e.message ?: "Error tidak dikenal")
@@ -1071,12 +1074,32 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun showPatchdayResultsDialog(label: String, hits: List<PatchdayHit>) {
+    private fun showPatchdayResultsDialog(label: String, targets: List<String>, result: PatchdayScanResult) {
+        val hits = result.hits
         if (hits.isEmpty()) {
-            showInfoDialog(
-                "Tidak Ketemu",
-                "Tidak ditemukan '$label' di update/android/dlcpacks/* (patchday & DLC) maupun androide.rpf."
-            )
+            val detail = buildString {
+                append("Tidak ditemukan '$label'.
+
+")
+                append("File dicari:
+${targets.joinToString(", ")}
+
+")
+                append("Folder game:
+${result.gameDirPath}
+
+")
+                append("Arsip ditemukan: ${result.totalCandidates} • Terbaca: ${result.scannedArchives}")
+                if (result.skippedLocked > 0) append(" • Terkunci/skip: ${result.skippedLocked}")
+            }
+            MaterialAlertDialogBuilder(this)
+                .setTitle("Tidak Ketemu")
+                .setMessage(detail)
+                .setPositiveButton("Ubah Folder Game") { _, _ ->
+                    showSetGameDirDialog { runPatchdayScan(label, targets) }
+                }
+                .setNegativeButton("Tutup", null)
+                .show()
             return
         }
         val labels = hits.map { h ->

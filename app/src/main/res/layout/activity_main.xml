@@ -60,7 +60,7 @@
                         android:layout_height="wrap_content"
                         android:ellipsize="start"
                         android:singleLine="true"
-                        android:text="RPF7 Archive Browser &amp; Mod Installer v1.6.13"
+                        android:text="RPF7 Archive Browser &amp; Mod Installer v1.6.15"
                         android:textColor="@color/text_secondary"
                         android:textSize="12sp" />
                 </LinearLayout>
@@ -659,7 +659,7 @@
                                     android:layout_width="wrap_content"
                                     android:layout_height="wrap_content"
                                     android:layout_marginTop="2dp"
-                                    android:text="Patchday &amp; androide.rpf"
+                                    android:text="Semua DLC, patchday &amp; androide.rpf"
                                     android:textColor="@color/text_secondary"
                                     android:textSize="10.5sp" />
                             </LinearLayout>
