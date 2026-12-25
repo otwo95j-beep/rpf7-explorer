@@ -16,6 +16,8 @@ data class ModInstallReport(
 
 object ModPackageInstaller {
 
+    private const val MAGIC_RSC7 = 0x37435352
+
     private val TEXT_EXTENSIONS = setOf(
         ".xml", ".meta", ".dat", ".gxt2", ".ini", ".cfg", ".txt", ".ymt", ".pso"
     )
@@ -25,11 +27,28 @@ object ModPackageInstaller {
     )
 
     /**
+     * File dari paket .OIV PC yang sering memicu crash / allocator guard overrun
+     * (sysMemSimpleAllocator) di port GTA V Android bila ditimpa otomatis.
+     */
+    private val UNSAFE_AUTO_REPLACE_FILES = setOf(
+        "rockstar_logos.bik",
+        "graphics.ytd"
+    )
+
+    private fun readMagicLE(bytes: ByteArray): Int {
+        if (bytes.size < 4) return 0
+        return (bytes[0].toInt() and 0xFF) or
+            ((bytes[1].toInt() and 0xFF) shl 8) or
+            ((bytes[2].toInt() and 0xFF) shl 16) or
+            ((bytes[3].toInt() and 0xFF) shl 24)
+    }
+
+    /**
      * Membaca paket mod .ZIP atau .OIV secara langsung via ZipInputStream:
-     * 1. Mencocokkan file grafik/data (.xml, .meta, .dat, dll.) & resource (.yft, .ytd, dll.)
-     *    terhadap entri yang sudah ada di arsip RPF7 yang sedang terbuka lalu langsung replace.
-     * 2. Jika ditemukan dlc.rpf (add-on mobil), otomatis menyalin ke folder dlcpacks/<nama>/
-     *    dan mendaftarkan <Item>dlcpacks:/<nama>/</Item> ke dlclist.xml (jika ada di arsip).
+     * 1. Validasi header RSC7 untuk file resource & hindari overwrite file berisiko (.bik, graphics.ytd).
+     * 2. Pertahankan mode kompresi asli entri target (match.isCompressed) agar struktur RPF tetap stabil.
+     * 3. Cegah duplikasi file dari folder optional/preset .OIV agar tidak saling menimpa.
+     * 4. Jika ditemukan dlc.rpf (add-on mobil), otomatis salin ke dlcpacks/<nama>/ dan daftarkan di dlclist.xml.
      */
     fun installFromZip(
         archive: Rpf7Archive,
@@ -48,6 +67,9 @@ object ModPackageInstaller {
 
         var hasAssemblyXml = false
         val detectedDlcNames = linkedSetOf<String>()
+        val seenFileNames = mutableSetOf<String>()
+        var duplicateCount = 0
+        var unsafeSkippedCount = 0
 
         ZipInputStream(zipStream.buffered()).use { zis ->
             var zipEntry = zis.nextEntry
@@ -56,6 +78,7 @@ object ModPackageInstaller {
                 if (!zipEntry.isDirectory && !rawPath.startsWith("__MACOSX/") && !rawPath.endsWith(".DS_Store")) {
                     val fileName = rawPath.substringAfterLast('/')
                     val lowerName = fileName.lowercase(Locale.ROOT)
+                    val lowerPath = rawPath.lowercase(Locale.ROOT)
 
                     if (lowerName == "assembly.xml") {
                         hasAssemblyXml = true
@@ -78,7 +101,6 @@ object ModPackageInstaller {
                                     zis.copyTo(fos, bufferSize = 64 * 1024)
                                 }
                                 copiedDlc.add("android/dlcpacks/$dlcName/dlc.rpf")
-                                // Otomatis konversi x64 -> android + urutkan TOC + align 16-byte
                                 try {
                                     Rpf7Archive(targetFile).use { dlcArch ->
                                         if (dlcArch.canReadToc && dlcArch.canWrite()) {
@@ -105,30 +127,64 @@ object ModPackageInstaller {
                         continue
                     }
 
-                    val ext = if (lowerName.contains('.')) "." + lowerName.substringAfterLast('.') else ""
-                    val matches = archive.findEntriesByName(fileName)
+                    // Lewati folder backup/optional/readme umum di dalam .OIV agar tidak salah timpa
+                    val isOptionalSubfolder = lowerPath.contains("/optional/") ||
+                        lowerPath.contains("/optionals/") ||
+                        lowerPath.contains("/backup/") ||
+                        lowerPath.contains("/uninstall/") ||
+                        lowerPath.contains("/uninstaller/")
+                    if (isOptionalSubfolder) {
+                        skipped.add("$fileName (folder optional/backup)")
+                        zis.closeEntry()
+                        zipEntry = zis.nextEntry
+                        continue
+                    }
 
+                    val ext = if (lowerName.contains('.')) "." + lowerName.substringAfterLast('.') else ""
+
+                    // Cegah overwrite otomatis file .OIV PC yang rawan bikin crash di Android
+                    if (lowerName in UNSAFE_AUTO_REPLACE_FILES) {
+                        unsafeSkippedCount++
+                        skipped.add("$fileName (dilewati: rawan crash di Android)")
+                        zis.closeEntry()
+                        zipEntry = zis.nextEntry
+                        continue
+                    }
+
+                    val matches = archive.findEntriesByName(fileName)
                     if (matches.isEmpty()) {
                         if (ext in TEXT_EXTENSIONS || ext in RESOURCE_EXTENSIONS) {
                             skipped.add(fileName)
                         }
+                    } else if (!seenFileNames.add(lowerName)) {
+                        duplicateCount++
+                        skipped.add("$fileName (duplikat di dalam .ZIP/.OIV)")
                     } else {
                         val bytes = zis.readBytes()
-                        val shouldCompress = ext in TEXT_EXTENSIONS
-                        for (match in matches) {
-                            when (match) {
-                                is RpfEntry.BinaryFile -> {
-                                    val res = archive.replaceBinaryBytes(match, bytes, shouldCompress)
-                                    val mode = if (res.inPlace) "IN-PLACE" else "APPEND"
-                                    val compTag = if (shouldCompress) "ZLIB" else "RAW"
-                                    replaced.add("${match.name} ($mode, $compTag)")
+                        if (bytes.isEmpty()) {
+                            skipped.add("$fileName (kosong)")
+                        } else {
+                            for (match in matches) {
+                                when (match) {
+                                    is RpfEntry.BinaryFile -> {
+                                        // Pertahankan kompresi asli entri di dalam arsip (lebih aman dari paksa ZLIB)
+                                        val keepCompressed = match.isCompressed || (ext in TEXT_EXTENSIONS && match.storedSize > 0L)
+                                        val res = archive.replaceBinaryBytes(match, bytes, keepCompressed)
+                                        val mode = if (res.inPlace) "IN-PLACE" else "APPEND"
+                                        val compTag = if (keepCompressed) "ZLIB" else "RAW"
+                                        replaced.add("${match.name} ($mode, $compTag)")
+                                    }
+                                    is RpfEntry.ResourceFile -> {
+                                        if (readMagicLE(bytes) != MAGIC_RSC7) {
+                                            skipped.add("${match.name} (bukan header RSC7 valid)")
+                                        } else {
+                                            val res = archive.replaceResourceBytes(match, bytes)
+                                            val mode = if (res.inPlace) "IN-PLACE" else "APPEND"
+                                            replaced.add("${match.name} (RSC7, $mode)")
+                                        }
+                                    }
+                                    is RpfEntry.Directory -> Unit
                                 }
-                                is RpfEntry.ResourceFile -> {
-                                    val res = archive.replaceResourceBytes(match, bytes)
-                                    val mode = if (res.inPlace) "IN-PLACE" else "APPEND"
-                                    replaced.add("${match.name} (RSC7, $mode)")
-                                }
-                                is RpfEntry.Directory -> Unit
                             }
                         }
                     }
@@ -136,6 +192,13 @@ object ModPackageInstaller {
                 zis.closeEntry()
                 zipEntry = zis.nextEntry
             }
+        }
+
+        if (unsafeSkippedCount > 0) {
+            notes.add("$unsafeSkippedCount file PC berisiko (mis. graphics.ytd / rockstar_logos.bik) dilewati otomatis agar tidak crash.")
+        }
+        if (duplicateCount > 0) {
+            notes.add("$duplicateCount file duplikat di .OIV dilewati agar preset tidak saling menimpa.")
         }
 
         // Auto-register detected dlcpacks into dlclist.xml if open archive has dlclist.xml
@@ -185,7 +248,7 @@ object ModPackageInstaller {
             val xml = String(archive.readEntryBytes(entry), Charsets.UTF_8)
             if (pathRegex.containsMatchIn(xml)) {
                 val updated = pathRegex.replace(xml, "android/")
-                archive.replaceBinaryBytes(entry, updated.toByteArray(Charsets.UTF_8), compress = true)
+                archive.replaceBinaryBytes(entry, updated.toByteArray(Charsets.UTF_8), compress = entry.isCompressed)
                 log.add("$xmlName: referensi 'x64/' diubah ke 'android/'")
             }
         }
@@ -214,7 +277,7 @@ object ModPackageInstaller {
         val regex = Regex("""\s*<Item>\s*dlcpacks:/${Regex.escape(clean)}/?\s*</Item>""", RegexOption.IGNORE_CASE)
         if (!regex.containsMatchIn(xml)) return false
         val updated = regex.replace(xml, "")
-        archive.replaceBinaryBytes(dlcEntry, updated.toByteArray(Charsets.UTF_8), compress = true)
+        archive.replaceBinaryBytes(dlcEntry, updated.toByteArray(Charsets.UTF_8), compress = dlcEntry.isCompressed)
         return true
     }
 
@@ -241,18 +304,17 @@ object ModPackageInstaller {
         }
 
         if (added.isNotEmpty()) {
-            archive.replaceBinaryBytes(dlcEntry, xml.toByteArray(Charsets.UTF_8), compress = true)
+            archive.replaceBinaryBytes(dlcEntry, xml.toByteArray(Charsets.UTF_8), compress = dlcEntry.isCompressed)
         }
         return added
     }
 
     private fun extractDlcFolderName(path: String): String? {
         val parts = path.split('/').filter { it.isNotBlank() }
-        if (parts.size < 2) return null
-        val folder = parts[parts.size - 2].trim()
-        if (folder.equals("dlcpacks", ignoreCase = true) || folder.equals("content", ignoreCase = true)) {
-            return null
-        }
-        return folder
+        val idx = parts.indexOfLast { it.equals("dlc.rpf", ignoreCase = true) }
+        if (idx <= 0) return null
+        val candidate = parts[idx - 1].trim()
+        if (candidate.isEmpty() || candidate.equals("dlcpacks", ignoreCase = true)) return null
+        return candidate
     }
 }

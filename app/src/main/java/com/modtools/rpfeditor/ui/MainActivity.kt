@@ -641,7 +641,7 @@ class MainActivity : AppCompatActivity() {
         binding.tvBanner.visibility = View.GONE
         binding.btnBackDir.visibility = View.GONE
         binding.tvTitle.text = getString(R.string.app_name)
-        binding.tvSubtitle.text = "RPF7 Archive Browser & Mod Installer v1.6.10"
+        binding.tvSubtitle.text = "RPF7 Archive Browser & Mod Installer v1.6.11"
         binding.layoutEmpty.visibility = View.VISIBLE
         updateStorageButton()
     }
