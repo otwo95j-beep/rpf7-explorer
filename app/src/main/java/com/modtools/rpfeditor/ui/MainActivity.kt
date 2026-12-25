@@ -643,7 +643,7 @@ class MainActivity : AppCompatActivity() {
         binding.tvBanner.visibility = View.GONE
         binding.btnBackDir.visibility = View.GONE
         binding.tvTitle.text = getString(R.string.app_name)
-        binding.tvSubtitle.text = "RPF7 Archive Browser & Mod Installer v1.6.12"
+        binding.tvSubtitle.text = "RPF7 Archive Browser & Mod Installer v1.6.13"
         binding.layoutEmpty.visibility = View.VISIBLE
         updateStorageButton()
     }
@@ -1053,7 +1053,7 @@ class MainActivity : AppCompatActivity() {
                 .show()
             return
         }
-        setLoading(true, "Memindai patchday untuk $label...")
+        setLoading(true, "Memindai dlcpacks & androide.rpf untuk $label...")
         lifecycleScope.launch {
             try {
                 val key = RpfKeyManager.loadAesKey(this@MainActivity)
@@ -1075,7 +1075,7 @@ class MainActivity : AppCompatActivity() {
         if (hits.isEmpty()) {
             showInfoDialog(
                 "Tidak Ketemu",
-                "Tidak ditemukan '$label' di update/android/dlcpacks/patchday* maupun androide.rpf."
+                "Tidak ditemukan '$label' di update/android/dlcpacks/* (patchday & DLC) maupun androide.rpf."
             )
             return
         }

@@ -96,11 +96,12 @@ object PatchdayVehicleScanner {
             baseDir.listFiles()?.forEach { sub ->
                 if (!sub.isDirectory) return@forEach
                 val dlcName = sub.name
-                val pdNum = parsePatchdayNumber(dlcName)
-                if (pdNum < 0) return@forEach
+                val rawPd = parsePatchdayNumber(dlcName)
+                val pdNum = if (rawPd >= 0) rawPd else 0
                 val dlcRpf = File(sub, "dlc.rpf")
                 val prefix = if (isMods) "MODS • " else ""
-                addCandidate(dlcRpf, "$prefix$dlcName", pdNum, isMods)
+                val title = if (rawPd >= 0) "$prefix$dlcName" else "$prefix$dlcName (DLC)"
+                addCandidate(dlcRpf, title, pdNum, isMods)
             }
         }
 
